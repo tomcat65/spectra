@@ -24,7 +24,7 @@ VERDICT_SYSTEM_PROMPT='IMPORTANT: At the very end of your response, after all na
 
 Rules for the JSON block:
 - For verification: set "result" to "PASS" or "FAIL". If FAIL, set "failure_type" to one of: test_failure, missing_dependency, wiring_gap, architecture_mismatch, ambiguous_spec, external_blocker.
-- For plan review: set "verdict" to "APPROVED", "APPROVED_WITH_WARNINGS", or "REJECTED".
+- For plan review and final PR review: set "verdict" to "APPROVED", "APPROVED_WITH_WARNINGS", or "REJECTED".
 - For negotiate review: set "verdict" to "APPROVED" or "ESCALATE".
 - Only include fields relevant to your role. Omit irrelevant fields.
 - The JSON must be valid and on a single line inside a json code fence.
@@ -79,13 +79,10 @@ extract_verdict() {
 
         case "$key" in
             result)
-                value=$(echo "$stripped" | grep -oiP 'Result:\s*\K(PASS|FAIL)' | head -1 || true)
-                # Broader fallback: scan for natural language PASS indicators
-                if [[ -z "$value" ]]; then
-                    if echo "$stripped" | grep -qiP '\b(all.*passed|verdict.*pass|4.*steps.*pass|wiring.*clean)\b'; then
-                        value="PASS"
-                    fi
-                fi
+                # Only an explicit "Result:" counts; prose such as "all passed" is
+                # never read as a verdict. Contradicting lines are no verdict.
+                value=$(echo "$stripped" | grep -oiP 'Result:\s*\K(PASS|FAIL)(?=(ED)?\b(?!\s*[/|]))' | tr '[:lower:]' '[:upper:]' | sort -u || true)
+                [[ "$value" == *$'\n'* ]] && value=""
                 ;;
             verdict)
                 value=$(echo "$stripped" | grep -oiP 'Verdict:\s*\K[A-Z_]+' | head -1 || true)

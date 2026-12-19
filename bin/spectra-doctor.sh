@@ -103,6 +103,16 @@ else
     add_check "claude-subscription" "required" "fail" "Subscription-only agent launcher or Claude CLI is missing"
 fi
 
+set +e
+agent_files_report=$("${BASH}" "${SPECTRA_HOME}/bin/spectra-install-agents.sh" --check 2>&1)
+agent_files_rc=$?
+set -e
+case "${agent_files_rc}" in
+    0) add_check "agent-files" "required" "pass" "Agent definitions ${agent_files_report}" ;;
+    3) add_check "agent-files" "recommended" "warn" "Agent definitions ${agent_files_report}; run spectra-install-agents.sh" ;;
+    *) add_check "agent-files" "required" "fail" "Agent definitions ${agent_files_report}; run spectra-install-agents.sh" ;;
+esac
+
 MODEL_API_ENV_VARS=(
     ANTHROPIC_API_KEY
     ANTHROPIC_AUTH_TOKEN

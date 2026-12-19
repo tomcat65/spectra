@@ -111,7 +111,7 @@ fi
 # ══════════════════════════════════════════
 # Test 8: Verifier agent definition has no "graduated" references
 # ══════════════════════════════════════════
-VERIFIER_AGENT="${HOME}/.claude/agents/spectra-verifier.md"
+VERIFIER_AGENT="${SPECTRA_HOME}/agents/spectra-verifier.md"
 if grep -qi 'graduated' "$VERIFIER_AGENT" 2>/dev/null; then
     assert_fail "verifier agent has no graduated references"
 else
@@ -121,7 +121,7 @@ fi
 # ══════════════════════════════════════════
 # Test 9: Builder Stop hook references spectra-verify-wiring.sh
 # ══════════════════════════════════════════
-BUILDER_AGENT="${HOME}/.claude/agents/spectra-builder.md"
+BUILDER_AGENT="${SPECTRA_HOME}/agents/spectra-builder.md"
 if grep -q 'spectra-verify-wiring.sh' "$BUILDER_AGENT" 2>/dev/null; then
     if grep -q 'spectra-wiring-proof.sh' "$BUILDER_AGENT" 2>/dev/null; then
         assert_fail "builder Stop hook references spectra-verify-wiring.sh (not old dead script)"

@@ -75,6 +75,7 @@ EOF
 signal_stuck() {
     local reason="$1"
     local recovery_attempted="${2:-no}"
+    rm -f "${SIGNALS_DIR}/COMPLETE"  # left by an earlier run
     cat > "${SIGNALS_DIR}/STUCK" <<EOF
 ## SPECTRA STUCK Signal
 - Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)

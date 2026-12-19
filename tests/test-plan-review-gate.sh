@@ -280,7 +280,7 @@ fi
 # ══════════════════════════════════════════
 echo "  Test: reviewer agent uses plain Verdict: format"
 
-REVIEWER_AGENT="${HOME}/.claude/agents/spectra-reviewer.md"
+REVIEWER_AGENT="${SPECTRA_DIR}/agents/spectra-reviewer.md"
 if [[ -f "${REVIEWER_AGENT}" ]]; then
     # Check that at least one example uses plain "Verdict:" not "**Verdict:**"
     if grep -q '^Verdict:' "${REVIEWER_AGENT}" 2>/dev/null; then

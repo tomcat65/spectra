@@ -61,6 +61,8 @@ CLAUDE
 chmod +x "${fixture_bin}/claude"
 
 export PATH="${fixture_bin}:${PATH}"
+export CLAUDE_CONFIG_DIR="${tmp_dir}/claude"
+"${SPECTRA_HOME_REAL}/bin/spectra-install-agents.sh" > /dev/null
 export FAKE_CLAUDE_LOG="${fixture_log}"
 
 echo "  Test: runner and runtime manifest exist"

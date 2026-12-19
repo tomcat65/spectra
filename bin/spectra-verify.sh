@@ -192,6 +192,15 @@ fallback_regression_cmd_for_language() {
     esac
 }
 
+# True when the suite ran nothing because the project has no tests yet
+regression_has_no_tests() { # language, exit code, output
+    case "$1" in
+        python) [[ "$2" -eq 5 ]] ;;
+        javascript) grep -qE 'Missing script: "?test"?|no test specified' <<< "$3" ;;
+        *) return 1 ;;
+    esac
+}
+
 summarize_regression_output() {
     local output="$1"
     local summary=""
@@ -532,7 +541,20 @@ VERIFY_CMD=$(echo "$TASK_SECTION" | grep -oP "(?:Verify|verify):\s*\`\K[^\`]+" |
 
 VERIFY_PASS=true
 FAIL_REASONS=""
+FAIL_OUTPUT=""
 FAILURE_TYPE=""
+
+add_failure_output() { # command, output
+    FAIL_OUTPUT+=$'\n'"### Output of: $1"$'\n```\n'"$(tail -40 <<< "$2" | cut -c1-500)"$'\n```\n'
+}
+
+# The project's own virtualenv is where its test tools are installed
+for venv in .venv venv; do
+    if [[ -x "${venv}/bin/python3" ]]; then
+        export PATH="${PWD}/${venv}/bin:${PATH}"
+        break
+    fi
+done
 
 # ══════════════════════════════════════════
 # Step 1: Task Verify Command
@@ -544,7 +566,8 @@ if [[ -z "$VERIFY_CMD" ]]; then
 else
     echo "        Command: ${VERIFY_CMD}"
     set +e
-    VERIFY_OUTPUT=$(eval "$VERIFY_CMD" 2>&1)
+    # A fresh shell, so the command runs as written and not under this script's options
+    VERIFY_OUTPUT=$(bash -c "$VERIFY_CMD" 2>&1)
     VERIFY_EXIT=$?
     set -e
 
@@ -552,6 +575,7 @@ else
         VERIFY_PASS=false
         FAIL_REASONS="${FAIL_REASONS}\n  - Step 1 FAIL: verify command exited ${VERIFY_EXIT}"
         FAILURE_TYPE="test_failure"
+        add_failure_output "${VERIFY_CMD}" "${VERIFY_OUTPUT}"
         echo "  ❌ Step 1: Verify command failed (exit ${VERIFY_EXIT})"
         echo "     Output: $(echo "$VERIFY_OUTPUT" | tail -3)"
     else
@@ -596,8 +620,14 @@ for lang in "${DETECTED_LANGS[@]}"; do
     REGRESSION_EXIT=$?
     set -e
 
-    if [[ ${REGRESSION_EXIT} -ne 0 ]]; then
+    if [[ ${REGRESSION_EXIT} -ne 0 ]] && regression_has_no_tests "${lang}" "${REGRESSION_EXIT}" "${REGRESSION_OUTPUT}"; then
+        echo "  ⚠  ${lang}: the project has no tests yet"
+    elif [[ ${REGRESSION_EXIT} -ne 0 ]]; then
         VERIFY_PASS=false
+        add_failure_output "${REGRESSION_CMD}" "${REGRESSION_OUTPUT}"
+        if grep -q 'No module named pytest' <<< "${REGRESSION_OUTPUT}"; then
+            [[ -z "$FAILURE_TYPE" ]] && FAILURE_TYPE="missing_dependency"
+        fi
         FAIL_REASONS="${FAIL_REASONS}\n  - Step 2 FAIL (${lang}): regression suite failed (exit ${REGRESSION_EXIT})"
         [[ -z "$FAILURE_TYPE" ]] && FAILURE_TYPE="test_failure"
         echo "  ❌ ${lang}: Regression failed"
@@ -789,7 +819,7 @@ cat > "${LOGS_DIR}/task-${TASK_ID}-verify-script.md" <<EOF
 - **Failure Type:** ${FAILURE_TYPE:-N/A}
 - **Timestamp:** ${TIMESTAMP}
 - **Verify Command:** \`${VERIFY_CMD:-none}\`
-$(if ! $VERIFY_PASS; then echo -e "\n### Blocking Issues${FAIL_REASONS}"; fi)
+$(if ! $VERIFY_PASS; then echo -e "\n### Blocking Issues${FAIL_REASONS}"; printf '%s' "${FAIL_OUTPUT}"; fi)
 EOF
 
 if [[ "$VERIFY_PASS" == true ]]; then

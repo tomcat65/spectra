@@ -5,9 +5,10 @@
 #   Globals required:
 #     verify_prompt():  TASK_IDS[]
 #     oracle_classify(): DRY_RUN, LOGS_DIR
+#     run_task_checks(): LOGS_DIR, SPECTRA_HOME, CHECKS_TIMEOUT
 #
 # Exports:
-#   verify_prompt(), oracle_classify()
+#   verify_prompt(), run_task_checks(), oracle_classify()
 
 verify_prompt() {
     local idx="$1"
@@ -31,6 +32,44 @@ verify_prompt() {
         prompt="${prompt:0:477}..."
     fi
     echo "$prompt"
+}
+
+# Run the task's own Verify command and the project's test suite.
+# On failure the verify report is replaced with what failed, because that is the
+# file the builder's retry reads. The verifier's text stays in the .log file.
+run_task_checks() {
+    local task_id="$1"
+    local log="${LOGS_DIR}/task-${task_id}-checks.log"
+    local report="${LOGS_DIR}/task-${task_id}-verify-script.md"
+    local rc=0
+
+    rm -f "$report"
+    timeout -k 10 "${CHECKS_TIMEOUT:-1800}" \
+        "${SPECTRA_HOME}/bin/spectra-verify.sh" --task "$task_id" --no-wiring-proof \
+        > "$log" 2>&1 < /dev/null || rc=$?
+    [[ $rc -eq 0 ]] && return 0
+
+    {
+        if [[ -f "$report" ]]; then
+            cat "$report"
+        else
+            echo "## Verification Report (Script) — Task ${task_id}"
+            echo "- **Result:** FAIL"
+            echo "- **Failure Type:** test_failure"
+            echo ""
+            if [[ $rc -eq 124 || $rc -eq 137 ]]; then
+                echo "The checks were still running after ${CHECKS_TIMEOUT:-1800}s and were stopped."
+            else
+                echo "The checks could not finish (exit ${rc})."
+            fi
+            echo '```'
+            tail -40 "$log"
+            echo '```'
+        fi
+        echo ""
+        echo "The verifier agent had reported PASS; these commands were run afterwards and overrule it."
+    } > "${LOGS_DIR}/task-${task_id}-verify.md"
+    return 1
 }
 
 oracle_classify() {

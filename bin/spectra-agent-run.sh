@@ -163,7 +163,17 @@ claude_bin=$(command -v claude 2>/dev/null || true)
 [[ -n "${claude_bin}" ]] || fail "Claude Code CLI is missing"
 verify_subscription_auth "${claude_bin}"
 
+require_installed() {
+    local agent="$1"
+    local installed="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/agents/${agent}.md"
+    [[ -f "${installed}" ]] \
+        || fail "${agent} is not installed for Claude Code (${installed}); run spectra-install-agents.sh"
+}
+
 if [[ "${1:-}" == "--check" ]]; then
+    while IFS='|' read -r declared_agent _; do
+        require_installed "${declared_agent}"
+    done < <(manifest_rows)
     agent_count=$(manifest_rows | wc -l)
     printf 'SPECTRA_AGENT_RUNTIME driver=claude_cli billing=subscription auth=claude.ai plan=%s agents=%d\n' \
         "${SPECTRA_SUBSCRIPTION_TYPE}" "${agent_count}"
@@ -180,6 +190,7 @@ shift
 runtime_row=$(lookup_agent "${agent}")
 IFS='|' read -r _agent _driver _billing _auth_method model _plan <<< "${runtime_row}"
 reject_routing_overrides "$@"
+require_installed "${agent}"
 
 clean_claude_env "${claude_bin}" --settings "${SUBSCRIPTION_GUARD_SETTINGS}" \
     --agent "${agent}" --model "${model}" "$@"

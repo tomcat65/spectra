@@ -28,6 +28,9 @@ for entry in "${REAL_HOME}"/*; do
 done
 cp "${REAL_HOME}/lessons/schema-version" "${SPECTRA_HOME}/lessons/"
 
+export CLAUDE_CONFIG_DIR="${tmp_root}/claude"
+"${SPECTRA_HOME}/bin/spectra-install-agents.sh" > /dev/null
+
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 export SPECTRA_WORKTREE_ROOT="${tmp_root}/worktrees"

@@ -7,6 +7,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SPECTRA_HOME="$(dirname "${SCRIPT_DIR}")"
 
+CLAUDE_CONFIG_DIR=$(mktemp -d)
+export CLAUDE_CONFIG_DIR
+trap 'rm -rf "${CLAUDE_CONFIG_DIR}"' EXIT
+"${SPECTRA_HOME}/bin/spectra-install-agents.sh" > /dev/null
+
 PASS=0
 FAIL=0
 

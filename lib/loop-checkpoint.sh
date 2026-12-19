@@ -5,11 +5,12 @@
 #   Globals required: CHECKPOINT_FILE, TASK_IDS[], TASK_STATUS[], RETRY_COUNTS[],
 #                     FAILURE_TYPES[], PASS_HISTORY, BRANCH_NAME, SPECTRA_DIR,
 #                     SIGNALS_DIR, ELAPSED_OFFSET, PLAN_CHECKSUM
-#   Functions required: elapsed_seconds(), write_signal() — must be defined before sourcing
+#   Functions required: elapsed_seconds(), write_signal(), extract_verdict() — must be defined before sourcing
 #
 # Exports:
 #   write_checkpoint(), restore_checkpoint(),
-#   compute_plan_structure_checksum(), verify_plan_checksum()
+#   compute_plan_structure_checksum(), verify_plan_checksum(),
+#   record_plan_review(), plan_review_state()
 
 write_checkpoint() {
     local -a completed=() stuck_list=()
@@ -223,4 +224,34 @@ verify_plan_checksum() {
         return 1
     fi
     return 0
+}
+
+# Remember which plan the review in plan-review.md was about.
+record_plan_review() {
+    write_signal "PLAN_REVIEW_CHECKSUM" "$(compute_plan_structure_checksum)"
+}
+
+# What the stored review says about the plan on disk:
+#   none      no plan or no review yet
+#   approved  this exact plan was approved
+#   rejected  this exact plan was rejected
+#   unknown   the plan changed since its review, or the review has no clear verdict
+plan_review_state() {
+    local review="${SIGNALS_DIR}/plan-review.md"
+    local reviewed=""
+
+    if [[ ! -f "$review" ]] || [[ ! -f "${SPECTRA_DIR}/plan.md" ]]; then
+        echo "none"
+        return 0
+    fi
+    reviewed=$(cat "${SIGNALS_DIR}/PLAN_REVIEW_CHECKSUM" 2>/dev/null || true)
+    if [[ "$reviewed" != "$(compute_plan_structure_checksum)" ]]; then
+        echo "unknown"
+        return 0
+    fi
+    case "$(extract_verdict "$review" "verdict" APPROVED APPROVED_WITH_WARNINGS REJECTED)" in
+        APPROVED|APPROVED_WITH_WARNINGS) echo "approved" ;;
+        REJECTED)                        echo "rejected" ;;
+        *)                               echo "unknown" ;;
+    esac
 }

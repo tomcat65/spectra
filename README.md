@@ -36,7 +36,9 @@ git clone https://github.com/tomcat65/spectra.git ~/.spectra
 ~/.spectra/install.sh
 ```
 
-`install.sh` adds `~/.spectra/bin` to your PATH (via `.bashrc`). Agent definitions in `~/.claude/agents/` are managed separately.
+`install.sh` adds `~/.spectra/bin` to your PATH (via `.bashrc`). It also copies the seven agent definitions into `~/.claude/agents/`, where Claude Code looks for them.
+
+Run `spectra-install-agents.sh` again after updating SPECTRA. A copy you changed is kept next to the new one as `*.bak-<time>`. SPECTRA refuses to start an agent that is not installed, and `spectra-doctor.sh` reports missing or outdated copies.
 
 ### Prerequisites
 
@@ -72,7 +74,8 @@ safety warnings, including subscription auth and ambient model API keys. Add
     spectra-loop.sh                 #   Main loop — v5.0 bash-native parallel (all levels)
     spectra-preflight.sh            #   Token verification (runs once, then on .env change)
     spectra-quick.sh                #   Quick single-task execution
-    spectra-verify.sh               #   Standalone verification
+    spectra-verify.sh               #   Verify command + test suite (run by the loop on every PASS, or by hand)
+    spectra-install-agents.sh       #   Copy agent definitions into ~/.claude/agents (--check)
     spectra-verify-wiring.sh        #   Automated wiring verification (v5.1)
     spectra-status.sh               #   Observability dashboard (--json, --watch)
     spectra-refactor-clean.sh       #   Post-project cleanup (dry-run default)
@@ -145,6 +148,7 @@ safety warnings, including subscription auth and ambient model API keys. Add
     test-subscription-routing.sh    #   Subscription billing boundary + negative paths (12 tests)
     test-bmad-v7.sh                 #   BMad V7 ticket import (20 tests)
     test-worktrees.sh               #   Parallel builders in separate worktrees (24 tests)
+    test-run-gates.sh               #   Evidence needed before a run counts as done (47 tests)
   .github/workflows/
     spectra-ci.yml                  #   CI pipeline (Lint, Tests, Wiring jobs)
   templates/                        # Project scaffolding templates
@@ -172,10 +176,10 @@ safety warnings, including subscription auth and ambient model API keys. Add
     bash.profile                    #   Bash: shell script test patterns
   docs/
     SPECTRA_IMPROVEMENT_PLAN.md     #   Evidence-gated roadmap from 7/10 onward
-  install.sh                        # Installer (adds bin/ to PATH via .bashrc)
+  install.sh                        # Installer (bin/ on PATH via .bashrc, agents into ~/.claude/agents/)
   SKILL.md                          # Claude Code skill definition (spectra-method, spectra-plan, etc.)
 
-~/.claude/agents/                   # Canonical agent definitions
+~/.claude/agents/                   # Installed copies of agents/ (spectra-install-agents.sh)
   spectra-planner.md                # Planning artifact generator (Opus)
   spectra-builder.md                # Code implementer (Opus)
   spectra-verifier.md               # Quality gate (Opus)
@@ -686,6 +690,16 @@ To fix manually and continue:
 | `WARN: No assessment.yaml` | Run `spectra-assess.sh` or let `spectra-init.sh` do it |
 | `Generated plan failed schema validation` | The AI produced malformed output. Check `.spectra/plan.md.new` and try again |
 | `--non-interactive requires --track` | In CI, you must specify `--track quick_flow\|bmad_method\|enterprise` |
+
+## What Counts as Done
+
+`spectra-loop` stops with a STUCK signal and a non-zero exit instead of guessing:
+
+- **A plan** is built only after the reviewer approved that exact plan. A plan that changed since its review is reviewed again, and is never overwritten. `--skip-planning` skips this check. `--plan-only` always stops before building.
+- **A task** needs an explicit PASS from the verifier. The loop then runs the task's `Verify` command and the project's test suite itself. If either fails, the task fails whatever the verifier said, and the next builder sees the output. The checks are stopped after `CHECKS_TIMEOUT` seconds (default 1800).
+- **A run** is COMPLETE only when the final review approves the branch.
+
+A verifier or final reviewer that gives no clear verdict, for example because a usage limit was reached, is asked once more. After that the run stops and the task stays open. Read the reason in `.spectra/signals/STUCK`, delete that file, and run the loop again.
 
 ## Agent Architecture (v5.5)
 

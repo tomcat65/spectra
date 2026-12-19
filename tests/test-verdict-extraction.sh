@@ -127,16 +127,16 @@ EOF
 assert "regex fallback header result=PASS" "PASS" "$(extract_verdict "${tmp_dir}/verify-header.md" "result" PASS FAIL)"
 
 # ══════════════════════════════════════════
-# Test 7: Regex fallback — natural language PASS indicators
+# Test 7: Prose is never read as a verdict
 # ══════════════════════════════════════════
-echo "  Test: regex fallback — natural language 'all passed'"
+echo "  Test: prose such as 'all passed' is not a verdict"
 
 cat > "${tmp_dir}/verify-natural.md" <<'EOF'
 All 4 audit steps passed. Tests: 355/355.
 Wiring clean. No issues found.
 EOF
 
-assert "regex fallback natural language PASS" "PASS" "$(extract_verdict "${tmp_dir}/verify-natural.md" "result" PASS FAIL)"
+assert "prose is not a PASS" "" "$(extract_verdict "${tmp_dir}/verify-natural.md" "result" PASS FAIL)"
 
 # ══════════════════════════════════════════
 # Test 8: Whitelist validation rejects invalid values

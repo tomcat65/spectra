@@ -67,7 +67,7 @@ When reviewing planning artifacts (constitution.md, prd.md, plan.md):
 
 ```markdown
 ## Plan Review
-- **Verdict:** [APPROVED | APPROVED_WITH_WARNINGS | REJECTED]
+Verdict: [APPROVED | APPROVED_WITH_WARNINGS | REJECTED]
 - **Reviewer Model:** sonnet
 - **Reviewer Prompt Hash:** sha256:[hash of this agent definition file]
 - **Timestamp:** [ISO 8601]
@@ -109,7 +109,7 @@ When reviewing a completed autonomous run before PR creation:
 
 ```markdown
 ## PR Review
-- **Verdict:** [APPROVE | REQUEST_CHANGES]
+Verdict: [APPROVED | APPROVED_WITH_WARNINGS | REJECTED]
 - **Reviewer Model:** sonnet
 - **Timestamp:** [ISO 8601]
 
@@ -128,6 +128,8 @@ When reviewing a completed autonomous run before PR creation:
 - Assessment: [within budget | over budget | significantly over]
 ```
 
+The run only finishes on an approval. Use `REJECTED` for something that must be fixed before this branch is merged, and `APPROVED_WITH_WARNINGS` for everything smaller.
+
 ### Mode 3: Spec Negotiation Review
 
 When invoked with a negotiate signal (`.spectra/signals/NEGOTIATE`), evaluate the builder's proposed spec adaptation:
@@ -141,7 +143,7 @@ When invoked with a negotiate signal (`.spectra/signals/NEGOTIATE`), evaluate th
 
 ```markdown
 ## Negotiate Review — Task N
-- **Verdict:** [APPROVED | ESCALATE]
+Verdict: [APPROVED | ESCALATE]
 - **Reviewer Model:** sonnet
 - **Timestamp:** [ISO 8601]
 

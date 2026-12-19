@@ -30,6 +30,8 @@ echo "claude fixture"
 CLAUDE
 chmod +x "${fixture_bin}/claude"
 export PATH="${fixture_bin}:${PATH}"
+export CLAUDE_CONFIG_DIR="${tmp_root}/claude"
+"${SPECTRA_ROOT}/bin/spectra-install-agents.sh" > /dev/null
 
 echo "  Test: spectra-doctor.sh exists and is executable"
 if [[ -x "${DOCTOR}" ]]; then pass "doctor executable"; else fail "doctor missing"; fi

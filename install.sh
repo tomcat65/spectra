@@ -26,4 +26,6 @@ else
     echo "PATH already configured in ${SHELL_RC}."
 fi
 
+"${SPECTRA_HOME}/bin/spectra-install-agents.sh"
+
 echo "SPECTRA installation complete."

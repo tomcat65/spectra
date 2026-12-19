@@ -715,21 +715,35 @@ setup_branch
 # PHASE 1: PLANNING (if not skipped)
 # ══════════════════════════════════════════════════════════════
 
-if [[ "$SKIP_PLANNING" == false ]] && [[ ! -f "${SIGNALS_DIR}/plan-review.md" ]]; then
+PLAN_STATE="skipped"
+[[ "$SKIP_PLANNING" == true ]] || PLAN_STATE=$(plan_review_state)
+
+if [[ "$PLAN_STATE" == "rejected" ]]; then
+    if [[ "$DRY_RUN" == true ]]; then
+        echo "  [DRY RUN] This plan was rejected in review; a real run would stop here."
+    else
+        signal_stuck "The reviewer rejected this plan and it has not changed since. See ${SIGNALS_DIR}/plan-review.md. Edit .spectra/plan.md, or delete plan-review.md to have a new plan written."
+    fi
+elif [[ "$PLAN_STATE" == "none" || "$PLAN_STATE" == "unknown" ]]; then
     echo ""
     echo "  Phase 1: Planning"
     echo "  ────────────────────────────────────"
 
     if [[ "$DRY_RUN" == true ]]; then
-        echo "  [DRY RUN] Would spawn: spectra-planner (Opus)"
+        [[ "$PLAN_STATE" == "unknown" ]] || echo "  [DRY RUN] Would spawn: spectra-planner (Opus)"
         echo "  [DRY RUN] Would spawn: spectra-reviewer (Sonnet)"
     else
-        echo "  Delegating to spectra-plan.sh (handles planner invocation, validation, plan.json)..."
         PLAN_GENERATOR="${SPECTRA_HOME}/bin/spectra-plan.sh"
-        set +e
-        "${PLAN_GENERATOR}" --skip-discovery 2>&1 | tee "${LOGS_DIR}/planning.log"
-        PLAN_GEN_EXIT=$?
-        set -e
+        PLAN_GEN_EXIT=0
+        if [[ "$PLAN_STATE" == "unknown" ]]; then
+            echo "  The plan on disk has no valid review (it changed, or the review was unclear). Reviewing it as it is."
+        else
+            echo "  Delegating to spectra-plan.sh (handles planner invocation, validation, plan.json)..."
+            set +e
+            "${PLAN_GENERATOR}" --skip-discovery 2>&1 | tee "${LOGS_DIR}/planning.log"
+            PLAN_GEN_EXIT=$?
+            set -e
+        fi
 
         if [[ ${PLAN_GEN_EXIT} -ne 0 ]]; then
             signal_stuck "Plan generation failed (spectra-plan.sh exit ${PLAN_GEN_EXIT}). Check ${LOGS_DIR}/planning.log"
@@ -744,6 +758,7 @@ if [[ "$SKIP_PLANNING" == false ]] && [[ ! -f "${SIGNALS_DIR}/plan-review.md" ]]
             --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
             "Review all planning artifacts in .spectra/ (constitution.md, plan.md, prd.md if present). Output your verdict following the exact format in your instructions. Include a 'Verdict:' line (APPROVED, APPROVED_WITH_WARNINGS, or REJECTED)." \
             2>&1 | tee "${LOGS_DIR}/plan-review.log" "${SIGNALS_DIR}/plan-review.md" || true
+        record_plan_review
 
         if [[ -f "${SIGNALS_DIR}/plan-review.md" ]]; then
             VERDICT=$(extract_verdict "${SIGNALS_DIR}/plan-review.md" "verdict" APPROVED APPROVED_WITH_WARNINGS REJECTED)
@@ -766,6 +781,10 @@ if [[ "$SKIP_PLANNING" == false ]] && [[ ! -f "${SIGNALS_DIR}/plan-review.md" ]]
                     done < <(sed -n '/### Warnings/,/### /p' "${SIGNALS_DIR}/plan-review.md" | grep '^\-' 2>/dev/null || true)
                     ;;
                 REJECTED)
+                    if [[ "$PLAN_STATE" == "unknown" ]]; then
+                        # Someone may have edited this plan by hand: never overwrite it
+                        signal_stuck "Plan rejected. See ${SIGNALS_DIR}/plan-review.md, edit .spectra/plan.md and run again."
+                    fi
                     echo "  Plan rejected. Regenerating via spectra-plan.sh (ONE revision attempt)..."
                     set +e
                     "${PLAN_GENERATOR}" --skip-discovery 2>&1 | tee "${LOGS_DIR}/planning-revision.log"
@@ -781,6 +800,7 @@ if [[ "$SKIP_PLANNING" == false ]] && [[ ! -f "${SIGNALS_DIR}/plan-review.md" ]]
                         --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
                         "Re-review the revised planning artifacts in .spectra/. This is the second review. Output your verdict with a 'Verdict:' line." \
                         2>&1 | tee "${LOGS_DIR}/plan-re-review.log" "${SIGNALS_DIR}/plan-review.md" || true
+                    record_plan_review
 
                     RE_VERDICT=$(extract_verdict "${SIGNALS_DIR}/plan-review.md" "verdict" APPROVED APPROVED_WITH_WARNINGS REJECTED)
                     [[ -z "$RE_VERDICT" ]] && RE_VERDICT="UNKNOWN"
@@ -798,10 +818,11 @@ if [[ "$SKIP_PLANNING" == false ]] && [[ ! -f "${SIGNALS_DIR}/plan-review.md" ]]
         fi
     fi
 
-    if [[ "$PLAN_ONLY" == true ]]; then
-        echo "  --plan-only flag set. Exiting after planning phase."
-        exit 0
-    fi
+fi
+
+if [[ "$PLAN_ONLY" == true ]]; then
+    echo "  --plan-only flag set. Exiting after planning phase."
+    exit 0
 fi
 
 # ══════════════════════════════════════════════════════════════
@@ -1084,33 +1105,46 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
             worktree_failure_report "$task_id" \
                 | tee "${LOGS_DIR}/task-${task_id}-verify.log" "${LOGS_DIR}/task-${task_id}-verify.md"
             rm -f "${SIGNALS_DIR}/INTEGRATION_FAIL_${task_id}"
-            VERIFY_EXIT=1
+            RESULT="FAIL"
         else
-            set +e
-            "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-verifier -p --permission-mode bypassPermissions \
-                --fallback-model sonnet \
-                --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
-                "$(verify_prompt "$idx" "$verify_depth")" \
-                2>&1 | tee "${LOGS_DIR}/task-${task_id}-verify.log" "${LOGS_DIR}/task-${task_id}-verify.md"
-            VERIFY_EXIT=${PIPESTATUS[0]}
-            set -e
+            # A usage limit, a crash or rambling output is not a verdict. Ask once more.
+            for verify_try in 1 2; do
+                set +e
+                "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-verifier -p --permission-mode bypassPermissions \
+                    --fallback-model sonnet \
+                    --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
+                    "$(verify_prompt "$idx" "$verify_depth")" \
+                    2>&1 | tee "${LOGS_DIR}/task-${task_id}-verify.log" "${LOGS_DIR}/task-${task_id}-verify.md"
+                VERIFY_EXIT=${PIPESTATUS[0]}
+                set -e
+
+                # extract_verdict tries JSON trailer first, then an explicit "Result:" line.
+                RESULT=$(extract_verdict "${LOGS_DIR}/task-${task_id}-verify.md" "result" PASS FAIL)
+                if [[ "$RESULT" == "PASS" ]] && [[ $VERIFY_EXIT -ne 0 ]]; then
+                    RESULT=""
+                fi
+                [[ -z "$RESULT" ]] || break
+                echo "    No clear verdict from the verifier (attempt ${verify_try} of 2, exit ${VERIFY_EXIT})"
+            done
+        fi
+
+        if [[ -z "$RESULT" ]]; then
+            write_checkpoint
+            signal_stuck "The verifier gave no clear PASS or FAIL for Task ${task_id}, so it was not marked complete. See ${LOGS_DIR}/task-${task_id}-verify.log"
+        fi
+
+        # ── Step D: The task's own Verify command and the test suite overrule a PASS ──
+        if [[ "$RESULT" == "PASS" ]]; then
+            echo "    Running the Verify command and test suite for Task ${task_id}..."
+            if ! run_task_checks "$task_id"; then
+                RESULT="FAIL"
+                echo "    Verifier said PASS, but the checks failed (see ${LOGS_DIR}/task-${task_id}-checks.log)"
+            fi
         fi
         VERIFY_ELAPSED=$(( $(date +%s) - VERIFY_START ))
 
-        # ── Step D: Parse verification result ──
-        # extract_verdict tries JSON trailer first, falls back to regex on markdown-stripped text.
-        RESULT=$(extract_verdict "${LOGS_DIR}/task-${task_id}-verify.md" "result" PASS FAIL)
         FAILURE_TYPE=$(extract_verdict "${LOGS_DIR}/task-${task_id}-verify.md" "failure_type" \
             test_failure missing_dependency wiring_gap architecture_mismatch ambiguous_spec external_blocker)
-
-        # Exit code fallback: if agent output had no clear verdict
-        if [[ -z "$RESULT" ]]; then
-            if [[ $VERIFY_EXIT -eq 0 ]]; then
-                RESULT="PASS"
-            else
-                RESULT="FAIL"
-            fi
-        fi
 
         if [[ "${RESULT^^}" == "PASS" ]]; then
             # ── Wiring gate (delegated to lib/loop-wiring.sh) ──
@@ -1322,7 +1356,10 @@ FAILEOF
                     constraint=""
                     constraint=$(sed -n '/### Constraint to Append/,/^$/p' "${SIGNALS_DIR}/NEGOTIATE_REVIEW" 2>/dev/null | grep '^>' | head -3 || echo "")
                     if [[ -n "$constraint" ]]; then
+                        reviewed_plan=$(plan_review_state)
                         echo "$constraint" >> "${SPECTRA_DIR}/plan.md"
+                        # The reviewer approved this addition, so the plan's approval still stands
+                        [[ "$reviewed_plan" != "approved" ]] || record_plan_review
                         # RATIONALE: PLAN_CHECKSUM is used by verify_plan_checksum() in sourced lib/loop-checkpoint.sh
                         # shellcheck disable=SC2034
                         PLAN_CHECKSUM=$(compute_plan_structure_checksum)
@@ -1361,12 +1398,27 @@ if [[ $REMAINING -eq 0 ]] && [[ $TOTAL -gt 0 ]]; then
     echo "  Phase 5: Final Review"
     echo "  ────────────────────────────────────"
 
+    FINAL_VERDICT=""
     if [[ "$DRY_RUN" == false ]]; then
+        write_final_report  # the reviewer reads it
         echo "  Spawning spectra-reviewer (Sonnet) for final PR review..."
-        "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-reviewer -p --permission-mode plan --fallback-model haiku \
-            --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
-            "Perform a final PR review. Read .spectra/logs/ for all task reports. Review the git diff. Check the JSONL lessons in ~/.spectra/lessons/projects/ for patterns worth promoting. Output your review." \
-            2>&1 | tee "${LOGS_DIR}/pr-review-session.log" "${LOGS_DIR}/pr-review.md" || true
+        for review_try in 1 2; do
+            set +e
+            "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-reviewer -p --permission-mode plan --fallback-model haiku \
+                --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
+                "Perform a final PR review. Read .spectra/logs/ for all task reports. Review the git diff. Check the JSONL lessons in ~/.spectra/lessons/projects/ for patterns worth promoting. Output your review with a 'Verdict:' line (APPROVED, APPROVED_WITH_WARNINGS, or REJECTED)." \
+                2>&1 | tee "${LOGS_DIR}/pr-review-session.log" "${LOGS_DIR}/pr-review.md"
+            REVIEW_EXIT=${PIPESTATUS[0]}
+            set -e
+            FINAL_VERDICT=$(extract_verdict "${LOGS_DIR}/pr-review.md" "verdict" \
+                APPROVED APPROVED_WITH_WARNINGS APPROVE REJECTED REJECT REQUEST_CHANGES)
+            if [[ "$FINAL_VERDICT" == APPROVE* ]] && [[ $REVIEW_EXIT -ne 0 ]]; then
+                FINAL_VERDICT=""
+            fi
+            [[ -z "$FINAL_VERDICT" ]] || break
+            echo "  No clear verdict from the final review (attempt ${review_try} of 2, exit ${REVIEW_EXIT})"
+        done
+        echo "  Final review verdict: ${FINAL_VERDICT:-none}"
     fi
 
     # Phase 9: Post-run lesson compaction + promotion check
@@ -1399,6 +1451,10 @@ if [[ $REMAINING -eq 0 ]] && [[ $TOTAL -gt 0 ]]; then
     fi
 
     if [[ "$DRY_RUN" == false ]]; then
+        if [[ "$FINAL_VERDICT" != APPROVE* ]]; then
+            write_checkpoint
+            signal_stuck "All tasks passed, but the final review did not approve the branch (verdict: ${FINAL_VERDICT:-none}). See ${LOGS_DIR}/pr-review.md"
+        fi
         signal_complete
         write_final_report
         write_checkpoint
