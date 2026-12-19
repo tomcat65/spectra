@@ -77,7 +77,9 @@ For every task, execute all four steps in order:
 
 ### Step 3: Evidence Chain
 - Verify the git commit matches the task ID convention (`feat(task-N)` or `fix(task-N)`)
-- Verify the commit hash in the build report matches the actual HEAD
+- Verify the commit hash under `## Commit under review` in the build report matches the actual HEAD. The orchestrator made that commit from the builder's work.
+- If the report says `No change needed:`, there is no new commit. Check that reason yourself against the current code.
+- Do not edit files, stage, commit or switch branches. The run stops if the project changes while you verify.
 - If evidence chain is broken → FAIL
 
 ### Step 4: Wiring Proof

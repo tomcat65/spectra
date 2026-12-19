@@ -3,7 +3,7 @@ set -euo pipefail
 
 # ╔══════════════════════════════════════════════════════════════════╗
 # ║  SPECTRA v5.5 Project Initializer                                ║
-# ║  Scaffolds .spectra/ + CLAUDE.md for All-Anthropic subagents     ║
+# ║  Scaffolds .spectra/ for All-Anthropic subagents                 ║
 # ╚══════════════════════════════════════════════════════════════════╝
 #
 # Usage: spectra-init --name "Project" [--level 0-4] [--linear] [--slack]
@@ -270,10 +270,11 @@ touch ".spectra/logs/.gitkeep" ".spectra/signals/.gitkeep"
 # ── Write VERSION marker (Phase 10) ──
 echo "v5.5" > ".spectra/VERSION"
 
-# ── Generate CLAUDE.md (single integration point for all subagents) ──
-echo "→ Generating CLAUDE.md..."
-cat > CLAUDE.md <<EOF
-# CLAUDE.md — SPECTRA Context (auto-generated, do not edit manually)
+# ── Generate the context file all subagents read first ──
+# The project's own CLAUDE.md is never touched.
+echo "→ Generating .spectra/context.md..."
+cat > .spectra/context.md <<EOF
+# SPECTRA Context (auto-generated, do not edit manually)
 # Refreshed by spectra-loop after every task cycle.
 
 ## SPECTRA Context
@@ -343,7 +344,7 @@ fi
 if [[ "$NO_COMMIT" == false ]]; then
     if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
         echo "→ Creating initial SPECTRA commit..."
-        git add .spectra/ CLAUDE.md
+        git add .spectra/
         git commit -m "chore: initialize SPECTRA v5.5 framework (Level ${LEVEL})" --no-verify 2>/dev/null || echo "  Nothing to commit."
     else
         echo "⚠  Not a git repository. Run 'git init' first."
@@ -378,7 +379,7 @@ echo "    .spectra/plan.md         — Execution plan (fill in tasks)"
 echo "    .spectra/guardrails.md   — Sign patterns"
 echo "    .spectra/verify.yaml     — Wiring verification rules"
 echo "    .spectra/signals/        — Runtime signal directory"
-echo "    CLAUDE.md                — Subagent context (auto-refreshed)"
+echo "    .spectra/context.md      — Subagent context (auto-refreshed)"
 echo ""
 echo "  Next steps:"
 echo "    Preflight: spectra-doctor.sh"

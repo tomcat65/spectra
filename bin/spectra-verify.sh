@@ -537,7 +537,12 @@ echo "  Verification Depth: ${VERIFICATION_DEPTH}"
 # ── Extract verify command from plan.md ──
 VERIFY_CMD=""
 # Look in lines following the task header for Verify: `command`
-VERIFY_CMD=$(echo "$TASK_SECTION" | grep -oP "(?:Verify|verify):\s*\`\K[^\`]+" | head -1 || true)
+if [[ $(grep -cE '^- Verify:' <<< "$TASK_SECTION") -gt 1 ]]; then
+    echo "Error: Task ${TASK_ID} has more than one '- Verify:' line, so it is unclear which one was approved."
+    exit 1
+fi
+# The task's own line, read the way the loop reads it. Other mentions don't count.
+VERIFY_CMD=$(sed -nE 's/^- Verify:[[:space:]]*`(.+)`[[:space:]]*$/\1/p' <<< "$TASK_SECTION")
 
 VERIFY_PASS=true
 FAIL_REASONS=""

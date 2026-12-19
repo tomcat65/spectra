@@ -115,21 +115,16 @@ echo "  Test: VERSION marker created"
 ) && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))
 
 # ══════════════════════════════════════════
-# Test 6: Init creates CLAUDE.md
+# Test 6: Init creates .spectra/context.md and leaves CLAUDE.md alone
 # ══════════════════════════════════════════
-echo "  Test: CLAUDE.md created"
+echo "  Test: context.md created"
 
 (
     cd "${tmp_dir}"
-    if [[ -f "CLAUDE.md" ]]; then
-        if grep -q 'SPECTRA' CLAUDE.md; then
-            echo "  PASS  CLAUDE.md created with SPECTRA reference"
-        else
-            echo "  FAIL  CLAUDE.md exists but missing SPECTRA reference"
-            exit 1
-        fi
+    if grep -q 'SPECTRA' .spectra/context.md && [[ ! -e CLAUDE.md ]]; then
+        echo "  PASS  context.md created, CLAUDE.md left alone"
     else
-        echo "  FAIL  CLAUDE.md not created"
+        echo "  FAIL  context.md missing, or CLAUDE.md was written"
         exit 1
     fi
 ) && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))

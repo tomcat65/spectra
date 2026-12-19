@@ -7,83 +7,149 @@
 #   Functions required: (none)
 #
 # Exports:
+#   state_paths(), changed_files(), require_clean_checkout(), on_run_branch(),
 #   setup_branch(), commit_task(), install_precommit_hook()
 
+# Generated context and agent memory; never part of a task's changes.
+# Prints paths relative to the top of the repository.
+state_paths() {
+    local prefix
+    prefix=$(git rev-parse --show-prefix)
+    printf '%s\n' "${prefix}.spectra" "${prefix}.claude/agent-memory"
+}
+
+# Everything git reports as changed, apart from SPECTRA's own state. Anything
+# staged counts, wherever it is, because it would end up in the next commit.
+#   Args: extra git status options
+# RATIONALE: the arguments are optional; loop-worktree passes one, this module none
+# shellcheck disable=SC2120
+changed_files() {
+    local path
+    local -a spec=(':(top)')
+    while IFS= read -r path; do
+        spec+=(":(top,exclude,literal)${path}")
+    done < <(state_paths)
+    git status --porcelain "$@" -- "${spec[@]}"
+    git diff --cached --name-only -- "$(state_paths | head -1 | sed 's/^/:(top,literal)/')"
+}
+
+# A run needs a clean checkout: builders would not see uncommitted work, and
+# SPECTRA must not commit it.
+require_clean_checkout() {
+    git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+    local changes
+    changes=$(changed_files)
+    [[ -n "$changes" ]] || return 0
+    echo "  Not started: the checkout has uncommitted changes."
+    head -20 <<< "$changes" | sed 's/^/    /'
+    echo "  Commit, stash or ignore them, then run again."
+    return 1
+}
+
+on_run_branch() {
+    [[ -z "${BRANCH_NAME:-}" ]] || [[ "$(git symbolic-ref --short -q HEAD)" == "$BRANCH_NAME" ]]
+}
+
+_switch_branch() { # git checkout arguments
+    local out
+    if ! out=$(git checkout "$@" 2>&1) || ! on_run_branch; then
+        echo "  Not started: git could not switch to ${BRANCH_NAME}."
+        sed 's/^/    /' <<< "$out"
+        return 1
+    fi
+}
+
+_new_branch() {
+    local base n=2
+    base="spectra/run-$(date +%Y%m%d-%H%M%S)"
+    BRANCH_NAME="$base"
+    while git show-ref --verify -q "refs/heads/${BRANCH_NAME}"; do
+        BRANCH_NAME="${base}-${n}"
+        n=$((n + 1))
+    done
+    [[ "$DRY_RUN" == false ]] || return 0
+    _switch_branch -b "$BRANCH_NAME" || return 1
+    echo "  Branch: ${BRANCH_NAME}${1:+ ($1)}"
+}
+
+# setup_branch — be on the run branch, or return 1 with the reason printed.
 setup_branch() {
     # Skip branch management if not in a git repo
     if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
         [[ -z "$BRANCH_NAME" ]] && BRANCH_NAME="spectra/run-$(date +%Y%m%d-%H%M%S)"
-        return
+        return 0
     fi
 
-    # --fresh flag: always create a new branch, ignore checkpoint/existing
     if [[ "${FRESH_BRANCH:-false}" == true ]]; then
-        BRANCH_NAME="spectra/run-$(date +%Y%m%d-%H%M%S)"
-        if [[ "$DRY_RUN" == false ]]; then
-            git checkout -b "${BRANCH_NAME}" 2>/dev/null || true
-            echo "  Branch: ${BRANCH_NAME} (fresh)"
-        fi
+        _new_branch fresh
         return
     fi
 
-    # Strategy 1: --resume flag — check existing branches
-    if [[ "$RESUME" == true ]]; then
+    # The checkpoint names the branch its tasks were committed to. This also
+    # covers --skip-planning without --resume (the common restart case).
+    if [[ -f "${CHECKPOINT_FILE:-}" ]]; then
+        BRANCH_NAME=$(grep -oP '"branch":\s*"\K[^"]*' "${CHECKPOINT_FILE}" 2>/dev/null || true)
+    fi
+    if [[ -n "$BRANCH_NAME" ]] && ! git show-ref --verify -q "refs/heads/${BRANCH_NAME}"; then
+        if [[ "$RESUME" == true ]]; then
+            echo "  Not started: the checkpoint's branch ${BRANCH_NAME} no longer exists."
+            echo "  Restore it, or start over with --fresh."
+            return 1
+        fi
+        BRANCH_NAME=""
+    fi
+
+    if [[ -z "$BRANCH_NAME" ]] && [[ "$RESUME" == true ]]; then
         local existing
-        existing=$(git branch --list 'spectra/run-*' | tail -1 | tr -d ' *' || true)
-        if [[ -n "$existing" ]]; then
-            BRANCH_NAME="$existing"
-            echo "  Resuming on existing branch: ${BRANCH_NAME}"
-            if [[ "$DRY_RUN" == false ]]; then
-                git checkout "${BRANCH_NAME}" 2>/dev/null || true
-            fi
-            return
+        existing=$(git for-each-ref --format='%(refname:short)' 'refs/heads/spectra/run-*')
+        if [[ $(grep -c . <<< "$existing") -gt 1 ]]; then
+            echo "  Not started: there is no checkpoint, and more than one run branch to resume:"
+            sed 's/^/    /' <<< "$existing"
+            echo "  Check out the right one and use --skip-planning, or start over with --fresh."
+            return 1
         fi
+        BRANCH_NAME="$existing"
     fi
 
-    # Strategy 2: Checkpoint has a branch — reuse it if it still exists
-    # This covers --skip-planning without --resume (the common restart case)
-    if [[ -z "$BRANCH_NAME" ]] && [[ -f "${CHECKPOINT_FILE:-}" ]]; then
-        local cp_branch=""
-        if command -v jq &>/dev/null; then
-            cp_branch=$(jq -r '.branch // ""' "${CHECKPOINT_FILE}" 2>/dev/null || echo "")
-        else
-            cp_branch=$(grep -oP '"branch":\s*"\K[^"]*' "${CHECKPOINT_FILE}" 2>/dev/null || echo "")
-        fi
-        if [[ -n "$cp_branch" ]] && git rev-parse --verify "$cp_branch" &>/dev/null; then
-            BRANCH_NAME="$cp_branch"
-            echo "  Reusing previous run branch from checkpoint: ${BRANCH_NAME}"
-            echo "  (pass --fresh to force a new branch)"
-            if [[ "$DRY_RUN" == false ]]; then
-                git checkout "${BRANCH_NAME}" 2>/dev/null || true
-            fi
-            return
-        fi
-    fi
-
-    # Strategy 3: No checkpoint, no resume — create new branch
     if [[ -z "$BRANCH_NAME" ]]; then
-        BRANCH_NAME="spectra/run-$(date +%Y%m%d-%H%M%S)"
-        if [[ "$DRY_RUN" == false ]]; then
-            git checkout -b "${BRANCH_NAME}" 2>/dev/null || true
-            echo "  Branch: ${BRANCH_NAME}"
+        # On a run branch already: the user chose it
+        BRANCH_NAME=$(git symbolic-ref --short -q HEAD || true)
+        if [[ "$BRANCH_NAME" != spectra/run-* ]]; then
+            _new_branch
+            return
         fi
     fi
+    echo "  Reusing run branch: ${BRANCH_NAME}"
+    echo "  (pass --fresh to force a new branch)"
+    [[ "$DRY_RUN" == true ]] || on_run_branch || _switch_branch "$BRANCH_NAME" --
 }
 
+# commit_task — commit work done directly in the checkout (no worktree).
+#   Returns non-zero, with git's output, when the work was not committed.
 commit_task() {
     local task_id="$1" task_title="$2"
-    if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-        git add -A 2>/dev/null || true
-        git commit -m "feat(task-${task_id}): ${task_title}" 2>/dev/null || true
+    git rev-parse --is-inside-work-tree > /dev/null 2>&1 || return 0
+    if ! on_run_branch; then
+        echo "The checkout is no longer on ${BRANCH_NAME}."
+        return 1
+    fi
+    git add -A || return 1
+    ! git diff --cached --quiet || return 0
+    if ! git commit -q -m "feat(task-${task_id}): ${task_title}" 2>&1; then
+        git reset -q
+        return 1
     fi
 }
 
 install_precommit_hook() {
     if [[ "$DRY_RUN" == false ]] && git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
         local hook_src="${SPECTRA_HOME}/hooks/pre-commit"
-        local hook_dst=".git/hooks/pre-commit"
+        local hook_dst
+        # A linked checkout has no .git folder; a custom hooks folder is the user's
+        [[ -z "$(git config core.hooksPath || true)" ]] || return 0
+        hook_dst="$(git rev-parse --git-path hooks)/pre-commit"
         if [[ -f "$hook_src" ]] && [[ ! -e "$hook_dst" ]]; then
-            mkdir -p .git/hooks
+            mkdir -p "$(dirname "$hook_dst")"
             ln -s "$hook_src" "$hook_dst" 2>/dev/null || true
             echo "  Installed pre-commit hook: ${hook_dst} -> ${hook_src}"
         fi

@@ -165,6 +165,8 @@ for i in "${!TASK_HEADERS[@]}"; do
     # Verify (backtick-wrapped)
     if ! echo "${task_block}" | grep -qE '^- Verify: `[^`]+`'; then
         ERRORS+=("Task ${task_id}: missing/invalid '- Verify: \`...\`'")
+    elif [[ $(grep -cE '^- Verify:' <<< "${task_block}") -gt 1 ]]; then
+        ERRORS+=("Task ${task_id}: more than one '- Verify:' line")
     fi
 
     # ══════════════════════════════════════════

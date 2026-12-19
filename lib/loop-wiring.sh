@@ -16,7 +16,8 @@ run_wiring_gate() {
     fi
 
     echo "    Running wiring proof for Task ${task_id}..."
-    git add -A 2>/dev/null || true
+    # Builds in a worktree are committed by now; staging would pick up other files
+    [[ "${ISOLATE_BUILDS:-false}" == true ]] || git add -A 2>/dev/null || true
 
     local wiring_exit=0
     "${SPECTRA_HOME}/bin/spectra-verify-wiring.sh" . --task "${task_id}" \

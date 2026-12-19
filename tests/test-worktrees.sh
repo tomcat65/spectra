@@ -140,14 +140,6 @@ check "the other task was failed, then rebuilt" test "$(wc -l < "$STUB_LOG")" -e
 check "its first attempt was saved as a patch" grep -q 'by 002' "${P}/.spectra/logs/task-002-unmerged.patch"
 check "both tasks completed in the end" test "$(completed)" -eq 2
 
-echo "  Scenario: uncommitted work in the checkout"
-new_project dirty
-echo mine >> "${P}/shared.txt"
-run_loop plain
-check "says it is building one at a time" grep -q "Building one task at a time" "${P}.out"
-check "first builder used the checkout, where the work is" grep -qE "^001 ${P}\$" "$STUB_LOG"
-check "uncommitted work survived" grep -qx mine "${P}/shared.txt"
-
 echo "  Scenario: both builders raise STUCK"
 new_project stuck
 run_loop stuck
@@ -156,7 +148,8 @@ check "both messages reached the project" test "$(cat "${P}.out" <(grep -rh . "$
 echo "  Scenario: --no-worktrees"
 new_project optout
 run_loop plain --no-worktrees
-check "builders share the checkout" test "$(cut -d' ' -f2 "$STUB_LOG" | sort -u)" = "$P"
+check "builds in the checkout" test "$(cut -d' ' -f2 "$STUB_LOG" | sort -u)" = "$P"
+check "one task at a time" test "$(grep -c '^  Batch .*1 task(s)' "${P}.out")" -eq 2
 
 # ── Module-level cases ──
 echo "  Scenario: subdirectory project, rejected commit, killed run"
@@ -168,22 +161,26 @@ git -C "$P" commit -qm app
 cd "${P}/app"
 # RATIONALE: these globals are read by the sourced module
 # shellcheck disable=SC2034
-SPECTRA_DIR=.spectra LOGS_DIR=.spectra/logs SIGNALS_DIR=.spectra/signals
+SPECTRA_DIR=.spectra LOGS_DIR=.spectra/logs SIGNALS_DIR=.spectra/signals BRANCH_NAME=main
+# shellcheck source=/dev/null
+source "${SPECTRA_HOME}/lib/loop-git.sh"
 # shellcheck source=/dev/null
 source "${SPECTRA_HOME}/lib/loop-worktree.sh"
+integrate() { worktree_harvest "$1" && candidate_commit "$1" "$2"; }
 
 worktree_create 001
 W=$(worktree_workdir 001)
 echo changed > "${W}/main.txt"
 echo up > "${W}/../root.txt"
-worktree_integrate 001 "mono" 0
+integrate 001 "mono"
 check "changes inside and above the project merge" test "$(cat main.txt ../root.txt | tr '\n' ' ')" = "changed up "
 
 printf '#!/bin/sh\nexit 1\n' > "${P}/.git/hooks/pre-commit"
 chmod +x "${P}/.git/hooks/pre-commit"
 worktree_create 002
 echo rejected > "$(worktree_workdir 002)/main.txt"
-refute "a rejected commit fails the task" worktree_integrate 002 "hook" 0
+refute "a rejected commit fails the task" integrate 002 "hook"
+check "the hook's refusal is reported" grep -q 'git refused the commit' .spectra/signals/ATTEMPT_FAILED_002
 check "a rejected commit leaves the branch untouched" test -z "$(git status --porcelain)"
 check "a rejected commit keeps the work" grep -q rejected .spectra/logs/task-002-unmerged.patch
 rm "${P}/.git/hooks/pre-commit"

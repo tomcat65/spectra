@@ -1,6 +1,6 @@
 {
   "shellcheck_version": "0.10.0",
-  "generated_at": "2026-07-23T01:46:03Z",
+  "generated_at": "2026-12-19T06:12:40Z",
   "files": {
     "bin/plan-extract.sh": {
       "total": 0,
@@ -23,6 +23,10 @@
       "rules": {}
     },
     "bin/spectra-init.sh": {
+      "total": 0,
+      "rules": {}
+    },
+    "bin/spectra-install-agents.sh": {
       "total": 0,
       "rules": {}
     },
@@ -123,6 +127,10 @@
       "rules": {}
     },
     "lib/loop-wiring.sh": {
+      "total": 0,
+      "rules": {}
+    },
+    "lib/loop-worktree.sh": {
       "total": 0,
       "rules": {}
     },

@@ -40,7 +40,7 @@ _core_context() {
     local task_id="$1"
     local instructions=""
 
-    instructions+="Read CLAUDE.md for project context."
+    instructions+="Read ${SPECTRA_DIR}/context.md first."
     instructions+=" Read ${SPECTRA_DIR}/plan.md section '## Task ${task_id}' for acceptance criteria and file ownership."
 
     if _context_file_exists "${SPECTRA_DIR}/goals.md"; then

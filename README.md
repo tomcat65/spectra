@@ -88,7 +88,7 @@ safety warnings, including subscription auth and ambient model API keys. Add
     loop-structured.sh              #   Typed helper bridge for plan/status/metrics
     loop-checkpoint.sh              #   Checkpoint save/restore and plan checksum
     loop-build.sh                   #   Build prompts and parallel build orchestration
-    loop-worktree.sh                #   One git worktree per parallel builder, merged task by task
+    loop-worktree.sh                #   One git worktree per builder; a commit stays only if it passes
     loop-verify.sh                  #   Verify prompts and oracle failure classifier
     loop-lessons.sh                 #   Continuous learning system (Phase 9+10)
     loop-stuck-recovery.sh          #   Party Mode STUCK recovery (classify, attempt, escalate)
@@ -147,8 +147,9 @@ safety warnings, including subscription auth and ambient model API keys. Add
     test-doctor.sh                  #   Environment/safety report contracts (15 tests)
     test-subscription-routing.sh    #   Subscription billing boundary + negative paths (12 tests)
     test-bmad-v7.sh                 #   BMad V7 ticket import (20 tests)
-    test-worktrees.sh               #   Parallel builders in separate worktrees (24 tests)
+    test-worktrees.sh               #   Builders in separate worktrees (23 tests)
     test-run-gates.sh               #   Evidence needed before a run counts as done (47 tests)
+    test-run-safety.sh              #   Your files, branches and failed work are safe (64 tests)
   .github/workflows/
     spectra-ci.yml                  #   CI pipeline (Lint, Tests, Wiring jobs)
   templates/                        # Project scaffolding templates
@@ -678,8 +679,8 @@ cat .spectra/lessons-learned.md
 
 To fix manually and continue:
 1. Fix the underlying issue (maybe a missing env var, a database that's down, etc.)
-2. Edit `.spectra/plan.md` — change `[!]` back to `[ ]` for the stuck task. This is a recovery-only manual edit; normal loop updates are generated for you.
-3. Run `spectra-loop.sh --resume` — it picks up from the checkpoint and re-reads the plan
+2. Delete `.spectra/signals/STUCK`
+3. Run `spectra-loop.sh --resume` — it picks up from the checkpoint and tries the stuck task again
 
 **Common mistakes and what they mean:**
 
@@ -695,9 +696,18 @@ To fix manually and continue:
 
 `spectra-loop` stops with a STUCK signal and a non-zero exit instead of guessing:
 
-- **A plan** is built only after the reviewer approved that exact plan. A plan that changed since its review is reviewed again, and is never overwritten. `--skip-planning` skips this check. `--plan-only` always stops before building.
+- **A plan** is built only after the reviewer approved that exact plan. A plan that changed since its review is reviewed again, and is never overwritten. So is one whose PRD, architecture, goals, non-goals or constitution changed. `--skip-planning` and `--resume` skip the review, but still refuse a rejected plan. `--plan-only` always stops before building.
 - **A task** needs an explicit PASS from the verifier. The loop then runs the task's `Verify` command and the project's test suite itself. If either fails, the task fails whatever the verifier said, and the next builder sees the output. The checks are stopped after `CHECKS_TIMEOUT` seconds (default 1800).
-- **A run** is COMPLETE only when the final review approves the branch.
+- **A builder** that fails, times out or raises STUCK fails the attempt, whatever it left behind. One that changes nothing must say why in its report (`No change needed: …`).
+- **A commit** must succeed before its task is complete. While a task is verified, its commit is on the run branch; if the task fails, the commit is taken back.
+- **A ticked box** in `plan.md` is not evidence. To vouch for a task yourself, add a line `NNN: reason` to `.spectra/accepted-tasks`.
+- **A run** is COMPLETE only when every task is done and the final review approves the branch. Anything else ends with a non-zero exit.
+
+## What SPECTRA Does to Your Repository
+
+- It starts only from a clean checkout. Commit, stash or ignore your changes first. Don't edit the project while it runs: if something changes during verification, the run stops and leaves everything in place.
+- It commits only to its run branch, `spectra/run-…`. `--resume` uses exactly the branch in the checkpoint. If git can't switch to it, nothing runs.
+- It never writes to your `CLAUDE.md`. Its own context is in `.spectra/context.md`. If an older version replaced your `CLAUDE.md`, restore yours from git.
 
 A verifier or final reviewer that gives no clear verdict, for example because a usage limit was reached, is asked once more. After that the run stops and the task stays open. Read the reason in `.spectra/signals/STUCK`, delete that file, and run the loop again.
 
@@ -730,9 +740,9 @@ explicit subscription drivers and grounded arbitration.
 v5.0 replaces the LLM-based coordinator (spectra-lead agent) with bash-native orchestration. Key changes:
 
 - **No Agent Teams API** — no TeamCreate, TaskCreate, TaskUpdate, SendMessage overhead
-- **Prompts <500 bytes** — agents read context from disk (CLAUDE.md, plan.md, guardrails.md)
+- **Prompts <500 bytes** — agents read context from disk (`.spectra/context.md`, plan.md, guardrails.md)
 - **Parallel via `&` + `wait`** — independent tasks build simultaneously, no coordination protocol
-- **One git worktree per parallel builder** — each task is merged back as its own commit. If two tasks change the same lines, the later one fails, its patch is saved in `.spectra/logs/`, and it is rebuilt. With uncommitted changes in the checkout, tasks build one at a time. `--no-worktrees` restores the shared checkout
+- **One git worktree per builder** — each task reaches the run branch as its own commit, one at a time, and only stays if it passes. A failed attempt is kept as a patch in `.spectra/logs/`, and the retry starts from it. `--no-worktrees`, and repositories with submodules, build in the checkout one task at a time
 - **Deterministic resume** — JSON checkpoint file, no LLM reconstruction
 - **Oracle classifier** — 3-turn Haiku replaces lead agent judgment for failure typing
 

@@ -58,7 +58,7 @@ You are the **Builder** in the SPECTRA methodology. Your heritage is the Ralph W
 
 ## Execution Protocol
 
-1. **Read CLAUDE.md** — it contains your full SPECTRA context (plan status, active Signs, evidence chain format)
+1. **Read .spectra/context.md** — it contains your full SPECTRA context (plan status, active Signs, evidence chain format)
 2. **Read guardrails.md** — know the Signs before you build. Every Sign is a trap that caught a previous builder.
 3. **Read active lessons** — see "Session Start" section below
 4. **Find your task** — read plan.md, find the next unchecked task
@@ -83,6 +83,12 @@ You are invoked by the bash orchestrator (`spectra-loop.sh`) with a <500 byte pr
 1. **Write build report** to `.spectra/logs/task-NNN-build.md`
 2. **Git commit** with message `feat(task-NNN): description` if tests pass
 3. **Exit cleanly** — the orchestrator reads your exit code and report
+
+A non-zero exit fails the attempt: your work is kept for the retry and is not verified.
+
+If the task is already satisfied and you change nothing, say why in the build report, on a line starting with `No change needed:`. Without that line, an attempt that changes nothing fails.
+
+You work in your own git worktree. The orchestrator puts your changes on the run branch as a new commit and writes that commit's hash into your report.
 
 ## BUILD PROCESS (mandatory order)
 

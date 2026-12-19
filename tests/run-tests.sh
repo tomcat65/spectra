@@ -170,6 +170,7 @@ run_script_suite "subscription-routing" "test-subscription-routing.sh"
 run_script_suite "bmad-v7" "test-bmad-v7.sh"
 run_script_suite "worktrees" "test-worktrees.sh"
 run_script_suite "run-gates" "test-run-gates.sh"
+run_script_suite "run-safety" "test-run-safety.sh"
 
 # ══════════════════════════════════════════
 # Summary

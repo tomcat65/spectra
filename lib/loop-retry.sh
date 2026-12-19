@@ -73,19 +73,19 @@ generate_task_summary() {
         files_changed=$(git diff --name-only HEAD~1 2>/dev/null | head -5 | tr '\n' ', ' | sed 's/,$//' || echo "unknown")
     fi
 
-    if [[ -f CLAUDE.md ]]; then
-        if grep -q '## Task History' CLAUDE.md 2>/dev/null; then
+    if [[ -f "${SPECTRA_DIR}/context.md" ]]; then
+        if grep -q '## Task History' "${SPECTRA_DIR}/context.md" 2>/dev/null; then
             {
                 echo "${summary_line}"
                 echo "  Files: ${files_changed:-none}"
-            } >> CLAUDE.md
+            } >> "${SPECTRA_DIR}/context.md"
         else
             {
                 echo ""
                 echo "## Task History"
                 echo "${summary_line}"
                 echo "  Files: ${files_changed:-none}"
-            } >> CLAUDE.md
+            } >> "${SPECTRA_DIR}/context.md"
         fi
     fi
 }

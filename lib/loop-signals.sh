@@ -70,6 +70,13 @@ write_final_report() {
 - Pass History: ${PASS_HISTORY:-none}
 - Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
+    if [[ -s "${SPECTRA_DIR}/accepted-tasks" ]]; then
+        {
+            echo ""
+            echo "### Accepted by hand, not verified by SPECTRA"
+            sed 's/^/- /' "${SPECTRA_DIR}/accepted-tasks"
+        } >> "${LOGS_DIR}/final-report.md"
+    fi
 }
 
 signal_stuck() {

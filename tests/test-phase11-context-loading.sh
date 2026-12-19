@@ -86,9 +86,9 @@ echo "  Test: context_files_for_verify function exported"
 ) && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))
 
 # ══════════════════════════════════════════
-# Test 5: Build context includes CLAUDE.md reference
+# Test 5: Build context includes context.md reference
 # ══════════════════════════════════════════
-echo "  Test: build context includes CLAUDE.md"
+echo "  Test: build context includes context.md"
 
 (
     cd "${tmp_dir}"
@@ -99,10 +99,10 @@ echo "  Test: build context includes CLAUDE.md"
     LOGS_DIR=".spectra/logs"
     source "${CONTEXT_LIB}"
     ctx=$(context_files_for_build "001" "1" "")
-    if echo "${ctx}" | grep -q 'CLAUDE.md'; then
-        echo "  PASS  build context references CLAUDE.md"
+    if echo "${ctx}" | grep -q 'context.md'; then
+        echo "  PASS  build context references context.md"
     else
-        echo "  FAIL  build context missing CLAUDE.md reference"
+        echo "  FAIL  build context missing context.md reference"
         exit 1
     fi
 ) && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))

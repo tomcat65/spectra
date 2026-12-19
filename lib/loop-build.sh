@@ -6,9 +6,11 @@
 #     build_prompt():     TASK_IDS[], TASK_TITLES[]
 #     preflight_prompt(): (none)
 #     parallel_build():   TASK_IDS[], RETRY_COUNTS[], LOGS_DIR, SIGNALS_DIR,
-#                         DRY_RUN, BUILDER_TIMEOUT
-#   Functions optional: worktree_*() from loop-worktree.sh. Without them, or
-#                       for a single task, builders use the project checkout.
+#                         DRY_RUN, BUILDER_TIMEOUT, ISOLATE_BUILDS, RESUME
+#   Functions required: worktree_*() and attempt_failed() from loop-worktree.sh,
+#                       changed_files() from loop-git.sh
+#   Builders use the project checkout unless ISOLATE_BUILDS is true. A failed
+#   attempt is reported in ATTEMPT_FAILED_<id>.
 #
 # Exports:
 #   build_prompt(), preflight_prompt(), parallel_build()
@@ -27,7 +29,7 @@ build_prompt() {
         prompt+=" $(context_files_for_build "$task_id" "$iteration" "$preflight_advisory")"
     else
         # Fallback: inline context if loop-context.sh not sourced
-        prompt+=" Read CLAUDE.md for project context."
+        prompt+=" Read .spectra/context.md first."
         prompt+=" Read .spectra/plan.md section '## Task ${task_id}' for full acceptance criteria and file ownership."
         prompt+=" Read .spectra/guardrails.md for active Signs."
         if [[ "$iteration" -gt 1 ]]; then
@@ -57,6 +59,20 @@ preflight_prompt() {
     echo "$prompt"
 }
 
+# Identifies the state of the checkout; empty outside git.
+_checkout_state() {
+    git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+    { git rev-parse -q --verify HEAD; changed_files; git diff HEAD; } 2>/dev/null | cksum
+}
+
+_changed_nothing() { # task id, in a worktree?, checkout state before
+    if [[ "$2" == true ]]; then
+        [[ ! -s "${LOGS_DIR}/task-$1-attempt.patch" ]]
+    else
+        [[ -n "$3" ]] && [[ -z "$(changed_files)" ]] && [[ "$(_checkout_state)" == "$3" ]]
+    fi
+}
+
 parallel_build() {
     local batch=("$@")
     local -a pids=()
@@ -64,13 +80,8 @@ parallel_build() {
     local -a batch_titles=()
     local failed=false
 
-    # More than one builder at once: give each its own worktree.
-    local isolate=false
-    if [[ ${#batch[@]} -gt 1 ]] && [[ "${USE_WORKTREES:-true}" == true ]] \
-        && declare -f worktree_create >/dev/null 2>&1 \
-        && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        isolate=true
-    fi
+    local isolate="${ISOLATE_BUILDS:-false}" before=""
+    [[ "$isolate" == true ]] || before=$(_checkout_state)
 
     for idx in "${batch[@]}"; do
         local task_id="${TASK_IDS[$idx]}"
@@ -101,11 +112,16 @@ parallel_build() {
             continue
         fi
 
+        rm -f "${SIGNALS_DIR}/ATTEMPT_FAILED_${task_id}" "${SIGNALS_DIR}/TIMEOUT_${task_id}"
         local workdir="."
         if [[ "$isolate" == true ]]; then
-            if ! worktree_create "$task_id"; then
+            local reuse=""
+            if [[ "$iteration" -gt 1 ]] || [[ "${RESUME:-false}" == true ]]; then
+                reuse=reuse
+            fi
+            if ! worktree_create "$task_id" "$reuse"; then
                 echo "  Task ${task_id}: could not create a worktree, builder not started"
-                echo "No worktree could be created for the builder." > "${SIGNALS_DIR}/INTEGRATION_FAIL_${task_id}"
+                attempt_failed "$task_id" "No worktree could be created for the builder."
                 failed=true
                 continue
             fi
@@ -134,25 +150,6 @@ parallel_build() {
         builder_exits+=("$_bx")
         if [[ "$_bx" -eq 124 ]]; then
             echo "  TIMEOUT: Builder for Task ${batch_task_ids[$i]} killed after ${BUILDER_TIMEOUT}s"
-            # Auto-commit salvage: if builder left modified/staged files, commit them
-            # before declaring failure. The work is done, just didn't finish in time.
-            # Only runs on spectra/run-* branches (not during tests or on main).
-            # Only stages tracked modified files (git add -u, not -A).
-            # A builder in its own worktree is merged below instead.
-            if [[ "$isolate" == false ]] && git rev-parse --is-inside-work-tree &>/dev/null; then
-                local _current_branch
-                _current_branch=$(git branch --show-current 2>/dev/null || echo "")
-                if [[ "$_current_branch" == spectra/run-* ]]; then
-                    local _changed
-                    _changed=$(git diff --name-only 2>/dev/null | wc -l)
-                    _changed=$(( _changed + $(git diff --cached --name-only 2>/dev/null | wc -l) ))
-                    if [[ "$_changed" -gt 0 ]]; then
-                        echo "  SALVAGE: Builder left ${_changed} modified files — auto-committing"
-                        git add -u 2>/dev/null || true
-                        git commit -m "feat(task-${batch_task_ids[$i]}): auto-salvage — builder timeout after ${BUILDER_TIMEOUT}s" 2>/dev/null || true
-                    fi
-                fi
-            fi
             echo "TIMEOUT" > "${SIGNALS_DIR}/TIMEOUT_${batch_task_ids[$i]}"
             failed=true
         elif [[ "$_bx" -ne 0 ]]; then
@@ -161,12 +158,29 @@ parallel_build() {
         fi
     done
 
-    # Merge only once every builder has exited, so no worktree sees a moving branch
-    if [[ "$isolate" == true ]]; then
-        for i in "${!batch_task_ids[@]}"; do
-            worktree_integrate "${batch_task_ids[$i]}" "${batch_titles[$i]}" "${builder_exits[$i]}" || failed=true
-        done
-    fi
+    # A builder that failed is never verified, whatever it left behind
+    for i in "${!batch_task_ids[@]}"; do
+        local _id="${batch_task_ids[$i]}" _exit="${builder_exits[$i]}" raised=false
+        if [[ "$isolate" == true ]]; then
+            [[ ! -f "$(worktree_workdir "$_id")/.spectra/signals/STUCK" ]] || raised=true
+            worktree_harvest "$_id" || { failed=true; continue; }
+        elif [[ ${#batch_task_ids[@]} -eq 1 ]] && [[ -f "${SIGNALS_DIR}/STUCK" ]]; then
+            raised=true
+        fi
+        if [[ "$_exit" -eq 124 ]]; then
+            attempt_failed "$_id" "The builder was still running after ${BUILDER_TIMEOUT}s and was stopped."
+        elif [[ "$_exit" -ne 0 ]]; then
+            attempt_failed "$_id" "The builder failed (exit ${_exit}). See ${LOGS_DIR}/task-${_id}-build.log."
+        elif [[ "$raised" == true ]]; then
+            attempt_failed "$_id" "The builder stopped and raised STUCK: $(head -5 "${SIGNALS_DIR}/STUCK" 2>/dev/null)"
+        elif _changed_nothing "$_id" "$isolate" "$before" \
+            && ! grep -qiE 'No change needed:[* ]*[^* ]' "${LOGS_DIR}/task-${_id}-build.md" 2>/dev/null; then
+            attempt_failed "$_id" "The builder changed nothing. If the task is already satisfied, its build report must say why on a line starting with 'No change needed:'."
+        else
+            continue
+        fi
+        failed=true
+    done
 
     # Check for STUCK signal from any builder
     if [[ -f "${SIGNALS_DIR}/STUCK" ]]; then

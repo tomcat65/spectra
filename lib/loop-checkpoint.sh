@@ -9,7 +9,8 @@
 #
 # Exports:
 #   write_checkpoint(), restore_checkpoint(),
-#   compute_plan_structure_checksum(), verify_plan_checksum(),
+#   compute_plan_structure_checksum(), compute_review_checksum(),
+#   unverified_tasks(), verify_plan_checksum(),
 #   record_plan_review(), plan_review_state()
 
 write_checkpoint() {
@@ -92,7 +93,6 @@ restore_checkpoint() {
         stuck_str=$(echo "$checkpoint" | jq -r '.stuck[]' 2>/dev/null || echo "")
         PASS_HISTORY=$(echo "$checkpoint" | jq -r '.pass_history // ""' 2>/dev/null || echo "")
         ELAPSED_OFFSET=$(echo "$checkpoint" | jq -r '.elapsed_seconds // 0' 2>/dev/null || echo "0")
-        BRANCH_NAME=$(echo "$checkpoint" | jq -r '.branch // ""' 2>/dev/null || echo "")
 
         # Restore retry counts
         local retry_keys
@@ -127,7 +127,6 @@ restore_checkpoint() {
         stuck_str=$(echo "$checkpoint" | awk '/"stuck"[[:space:]]*:/,/\]/' | grep -oP '"\K[0-9]{3}(?=")' || echo "")
         PASS_HISTORY=$(echo "$checkpoint" | grep -oP '"pass_history":\s*"\K[^"]*' || echo "")
         ELAPSED_OFFSET=$(echo "$checkpoint" | grep -oP '"elapsed_seconds":\s*\K[0-9]+' || echo "0")
-        BRANCH_NAME=$(echo "$checkpoint" | grep -oP '"branch":\s*"\K[^"]*' || echo "")
 
         # Restore retry counts from retry_counts object.
         local retry_block retry_pair retry_key retry_val
@@ -163,6 +162,14 @@ restore_checkpoint() {
             done
         done < <(echo "$failure_block" | grep -oP '"[0-9]{3}"\s*:\s*"[^"]+"' || true)
     fi
+
+    # The user's own acceptances survive a resume; unverified_tasks checks them
+    for ((i=0; i<${#TASK_IDS[@]}; i++)); do
+        if grep -qE "^${TASK_IDS[$i]}:[[:space:]]*[^[:space:]]" "${SPECTRA_DIR}/accepted-tasks" 2>/dev/null; then
+            TASK_STATUS[$i]="complete"
+            structured_plan_set_status "${TASK_IDS[$i]}" "complete"
+        fi
+    done
 
     # Update TASK_STATUS from checkpoint completed list
     for task_id in $completed_str; do
@@ -201,10 +208,35 @@ restore_checkpoint() {
 }
 
 compute_plan_structure_checksum() {
-    # Strip mutable lines: checkbox state, trailing constraint appendages
-    # Keep: ## Task headers, - AC:, - Files:, - Verify:, - Risk:, - Scope:, etc.
-    grep -vE '^\- \[[ xX!]\] [0-9]{3}:' "${SPECTRA_DIR}/plan.md" 2>/dev/null \
+    # Everything counts except the mark in a task's checkbox, which the loop updates
+    sed -E 's/^- \[[ xX!]\] ([0-9]{3}:)/- [ ] \1/' "${SPECTRA_DIR}/plan.md" 2>/dev/null \
         | sha256sum | cut -d' ' -f1
+}
+
+# What a plan review covers: the plan and the documents it was judged against.
+compute_review_checksum() {
+    local doc
+    {
+        compute_plan_structure_checksum
+        for doc in constitution prd architecture goals non-goals; do
+            [[ ! -f "${SPECTRA_DIR}/${doc}.md" ]] || (cd "${SPECTRA_DIR}" && sha256sum "${doc}.md")
+        done
+    } | sha256sum | cut -d' ' -f1
+}
+
+# Tasks marked complete that neither this loop nor the user vouched for.
+#   Stdout: comma-separated task IDs
+unverified_tasks() {
+    local i id done_ids="" out=""
+    done_ids=$(tr -d '\n' < "${CHECKPOINT_FILE}" 2>/dev/null | grep -oP '"completed":\s*\[\K[^]]*' | grep -oE '[0-9]{3}' || true)
+    for ((i=0; i<${#TASK_IDS[@]}; i++)); do
+        id="${TASK_IDS[$i]}"
+        [[ "${TASK_STATUS[$i]}" == complete ]] || continue
+        grep -qx "$id" <<< "$done_ids" && continue
+        grep -qE "^${id}:[[:space:]]*[^[:space:]]" "${SPECTRA_DIR}/accepted-tasks" 2>/dev/null && continue
+        out="${out:+${out}, }${id}"
+    done
+    echo "$out"
 }
 
 verify_plan_checksum() {
@@ -228,7 +260,7 @@ verify_plan_checksum() {
 
 # Remember which plan the review in plan-review.md was about.
 record_plan_review() {
-    write_signal "PLAN_REVIEW_CHECKSUM" "$(compute_plan_structure_checksum)"
+    write_signal "PLAN_REVIEW_CHECKSUM" "$(compute_review_checksum)"
 }
 
 # What the stored review says about the plan on disk:
@@ -245,7 +277,7 @@ plan_review_state() {
         return 0
     fi
     reviewed=$(cat "${SIGNALS_DIR}/PLAN_REVIEW_CHECKSUM" 2>/dev/null || true)
-    if [[ "$reviewed" != "$(compute_plan_structure_checksum)" ]]; then
+    if [[ "$reviewed" != "$(compute_review_checksum)" ]]; then
         echo "unknown"
         return 0
     fi

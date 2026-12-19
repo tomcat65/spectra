@@ -22,7 +22,7 @@ verify_prompt() {
         prompt+=" $(context_files_for_verify "$task_id" "$verify_depth")"
     else
         # Fallback: inline context if loop-context.sh not sourced
-        prompt+=" Read CLAUDE.md and .spectra/plan.md section '## Task ${task_id}' for context. Depth: ${verify_depth}."
+        prompt+=" Read .spectra/context.md and .spectra/plan.md section '## Task ${task_id}' for context. Depth: ${verify_depth}."
     fi
 
     prompt+=" Output your verification report with 'Result: PASS' or 'Result: FAIL' and 'Failure Type:' if applicable."
