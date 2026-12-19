@@ -8,7 +8,7 @@
 #
 # Exports:
 #   state_paths(), changed_files(), require_clean_checkout(), on_run_branch(),
-#   setup_branch(), commit_task(), install_precommit_hook()
+#   in_the_way(), setup_branch(), commit_task(), install_precommit_hook()
 
 # Generated context and agent memory; never part of a task's changes.
 # Prints paths relative to the top of the repository.
@@ -50,9 +50,47 @@ on_run_branch() {
     [[ -z "${BRANCH_NAME:-}" ]] || [[ "$(git symbolic-ref --short -q HEAD)" == "$BRANCH_NAME" ]]
 }
 
-_switch_branch() { # git checkout arguments
-    local out
-    if ! out=$(git checkout "$@" 2>&1) || ! on_run_branch; then
+# Print a file that git doesn't track and that going from one commit to another
+# would replace. git itself protects only files that are not ignored.
+#   Args: commit now, commit next.  Returns non-zero when git could not tell.
+in_the_way() {
+    local top list path dir
+    top=$(git rev-parse --show-toplevel)
+    list=$(mktemp) || return 2
+    git -C "$top" diff -z --name-only --no-relative --no-renames --no-ext-diff --diff-filter=A "$1" "$2" > "$list" || { rm -f "$list"; return 2; }
+    while IFS= read -r -d '' path; do
+        if [[ -d "${top}/${path}" ]] && [[ ! -L "${top}/${path}" ]]; then
+            # A folder in git until now? Then only what git doesn't know is in the way
+            git -C "$top" ls-files --others -- ":(top,literal)${path}" | head -1
+        elif [[ -e "${top}/${path}" ]] || [[ -L "${top}/${path}" ]]; then
+            echo "$path"
+        fi
+        # A file where the commit needs a folder
+        dir="$path"
+        while [[ "$dir" == */* ]]; do
+            dir="${dir%/*}"
+            if [[ -L "${top}/${dir}" ]] || { [[ -e "${top}/${dir}" ]] && [[ ! -d "${top}/${dir}" ]]; }; then
+                git -C "$top" ls-files --error-unmatch -- ":(top,literal)${dir}" > /dev/null 2>&1 || echo "$dir"
+            fi
+        done
+    done < "$list" | head -1
+    rm -f "$list"
+}
+
+_switch_branch() { # branch, "new" to create it here
+    local out path
+    local -a args=("$1" --)
+    if [[ "${2:-}" == new ]]; then
+        args=(-b "$1")
+    elif ! path=$(in_the_way HEAD "$1"); then
+        echo "  Not started: git could not compare the checkout with $1."
+        return 1
+    elif [[ -n "$path" ]]; then
+        echo "  Not started: ${path} is in the checkout but not in git, and $1 has its own version of it."
+        echo "  Move or rename yours, then run again."
+        return 1
+    fi
+    if ! out=$(git checkout --no-overwrite-ignore "${args[@]}" 2>&1) || ! on_run_branch; then
         echo "  Not started: git could not switch to ${BRANCH_NAME}."
         sed 's/^/    /' <<< "$out"
         return 1
@@ -68,7 +106,7 @@ _new_branch() {
         n=$((n + 1))
     done
     [[ "$DRY_RUN" == false ]] || return 0
-    _switch_branch -b "$BRANCH_NAME" || return 1
+    _switch_branch "$BRANCH_NAME" new || return 1
     echo "  Branch: ${BRANCH_NAME}${1:+ ($1)}"
 }
 
@@ -126,7 +164,7 @@ setup_branch() {
     fi
     echo "  Reusing run branch: ${BRANCH_NAME}"
     echo "  (pass --fresh to force a new branch)"
-    [[ "$DRY_RUN" == true ]] || on_run_branch || _switch_branch "$BRANCH_NAME" --
+    [[ "$DRY_RUN" == true ]] || on_run_branch || _switch_branch "$BRANCH_NAME"
 }
 
 # commit_task — commit work done directly in the checkout (no worktree).

@@ -74,7 +74,11 @@ EOF
         {
             echo ""
             echo "### Accepted by hand, not verified by SPECTRA"
-            sed 's/^/- /' "${SPECTRA_DIR}/accepted-tasks"
+            local line
+            while IFS= read -r line || [[ -n "$line" ]]; do
+                [[ "$line" =~ ^[0-9]{3}: ]] && task_accepted "${line%%:*}" || continue
+                echo "- ${line}"
+            done < "${SPECTRA_DIR}/accepted-tasks"
         } >> "${LOGS_DIR}/final-report.md"
     fi
 }

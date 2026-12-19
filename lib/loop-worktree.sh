@@ -512,32 +512,6 @@ _commit_apart() {
     [[ -n "$sha" ]] && echo "$sha"
 }
 
-# Print a file of the user's that promoting a commit would replace.
-#   Args: base, commit.  Returns 2 when git could not tell.
-_in_the_way() {
-    local top list path dir
-    top=$(git rev-parse --show-toplevel)
-    list="$(_worktree_root)/added"
-    git -C "$top" diff -z --name-only --no-relative --no-renames --no-ext-diff --diff-filter=A "$1" "$2" > "$list" || return 2
-    while IFS= read -r -d '' path; do
-        if [[ -d "${top}/${path}" ]] && [[ ! -L "${top}/${path}" ]]; then
-            # A folder in git until now? Then only what git doesn't know is in the way
-            git -C "$top" ls-files --others -- ":(top,literal)${path}" | head -1
-        elif [[ -e "${top}/${path}" ]] || [[ -L "${top}/${path}" ]]; then
-            echo "$path"
-        fi
-        # A file where the commit needs a folder
-        dir="$path"
-        while [[ "$dir" == */* ]]; do
-            dir="${dir%/*}"
-            if [[ -L "${top}/${dir}" ]] || { [[ -e "${top}/${dir}" ]] && [[ ! -d "${top}/${dir}" ]]; }; then
-                git -C "$top" ls-files --error-unmatch -- ":(top,literal)${dir}" > /dev/null 2>&1 || echo "$dir"
-            fi
-        done
-    done < "$list" | head -1
-    rm -f "$list"
-}
-
 # candidate_commit — put one attempt on the run branch, to be verified.
 #   Args: task_id, title
 #   Returns 1 when the attempt failed (see ATTEMPT_FAILED_<id>), and 2, with the
@@ -559,7 +533,7 @@ candidate_commit() {
             attempt_failed "$task_id" "$(tail -20 "$log")"
             return 1
         fi
-        if ! path=$(_in_the_way "$CANDIDATE_BASE" "$CANDIDATE_SHA"); then
+        if ! path=$(in_the_way "$CANDIDATE_BASE" "$CANDIDATE_SHA"); then
             CANDIDATE_WHY="git could not list the files that commit ${CANDIDATE_SHA} adds."
             return 2
         elif [[ -n "$path" ]]; then
@@ -620,9 +594,16 @@ candidate_accept() {
 #   Nothing of the user's is overwritten: returns 1, having changed nothing,
 #   when the checkout is not as the loop left it.
 candidate_reject() {
-    local task_id="$1"
+    local task_id="$1" path
     if [[ "$CANDIDATE_SHA" != "$CANDIDATE_BASE" ]]; then
-        candidate_intact && git reset -q --keep "$CANDIDATE_BASE" || return 1
+        candidate_intact || return 1
+        # Files the commit removed come back: not over the user's
+        path=$(in_the_way "$CANDIDATE_SHA" "$CANDIDATE_BASE") || return 1
+        if [[ -n "$path" ]]; then
+            echo "${path} is in the way: it is in the checkout but not in git."
+            return 1
+        fi
+        git reset -q --keep "$CANDIDATE_BASE" || return 1
     fi
     rm -f "${SIGNALS_DIR}/CANDIDATE"
     _keep_failed_patch "$task_id"

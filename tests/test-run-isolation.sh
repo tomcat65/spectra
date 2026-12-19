@@ -44,6 +44,32 @@ BUILDER=script BUILDER_DOES='echo good > file.txt; git add -f file.txt; echo bui
 P=$root
 check "nor an ignored file, in a subfolder with diff.relative" test "$(cat "${P}/app/file.txt")-$(calls build)" = precious-2
 
+echo "  Scenario: going back to the run branch"
+for kind in ignored folder clean; do
+    new_project "back$kind" true
+    BUILDER=script BUILDER_DOES='mkdir -p data; echo good | tee file.txt > data/nested.txt; echo built' run_loop --skip-planning
+    g switch -q main
+    case $kind in
+        ignored) echo /file.txt >> "${P}/.git/info/exclude"; echo precious > "${P}/file.txt" ;;
+        folder)  echo /data >> "${P}/.git/info/exclude"; echo precious > "${P}/data" ;;
+    esac
+    : > "$CALLS"
+    run_loop --resume
+    case $kind in
+        ignored) check "an ignored file is not replaced" test "$(cat "${P}/file.txt")-$RC-$(g branch --show-current)" = precious-1-main ;;
+        folder)  check "nor one where the branch has a folder" test "$(cat "${P}/data")-$RC" = precious-1 ;;
+        clean)   check "without one, it resumes" test "$(cat "${P}/file.txt")-$RC" = good-0 ;;
+    esac
+    [[ $kind == clean ]] || check "  and no agent runs" test ! -s "$CALLS"
+done
+
+echo "  Scenario: taking back a commit that removed a file"
+new_project removed false
+echo /kept.txt >> "${P}/.git/info/exclude"
+BUILDER=script BUILDER_DOES='git rm -q kept.txt; echo built' DURING=script VERIFIER_DOES='echo precious > "$P/kept.txt"' run_loop --skip-planning
+check "a new ignored file in its place stays" test "$(cat "${P}/kept.txt")" = precious
+check "  and the run stops" stopped
+
 echo "  Scenario: the note about an unverified commit can't be written"
 new_project journal true
 mkdir "${P}/.spectra/signals/CANDIDATE.new"

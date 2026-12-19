@@ -260,9 +260,24 @@ record_verified() { # task id, digest of the definition that was checked
     mv "${file}.new" "$file"
 }
 
-# Did the user accept this task on a line "NNN: reason"?
+# Did the user accept this task, as it is now, on a line "NNN: reason"?
+#   signals/ACCEPTED remembers the definition each line was first seen with. When
+#   the task changes, the line no longer counts until the user edits it.
 task_accepted() {
-    grep -qE "^$1:[[:space:]]*[^[:space:]]" "${SPECTRA_DIR}/accepted-tasks" 2>/dev/null
+    local file="${SIGNALS_DIR}/ACCEPTED" line digest seen_line="" seen_digest=""
+    line=$(grep -E "^$1:[[:space:]]*[^[:space:]]" "${SPECTRA_DIR}/accepted-tasks" 2>/dev/null) || return 1
+    line=$(sha256sum <<< "$line" | cut -d' ' -f1)
+    digest=$(task_digest "$1")
+    read -r _ seen_line seen_digest < <(grep "^$1 " "$file" 2>/dev/null) || true
+    if [[ "$seen_line" == "$line" ]]; then
+        [[ "$seen_digest" == "$digest" ]]
+        return
+    fi
+    {
+        awk -v id="$1" '$1 != id' "$file" 2>/dev/null || true
+        echo "$1 ${line} ${digest}"
+    } > "${file}.new" || return 1
+    mv "${file}.new" "$file"
 }
 
 # recheck_completed — keep only the completed tasks that still hold.
@@ -330,7 +345,8 @@ recheck_completed() {
     echo ""
     echo "  Not started: the plan marks these tasks as done, but the loop has no record of verifying them: ${unknown}"
     echo "  Change [x] back to [ ] to have them built, or accept them yourself with a line"
-    echo "  'NNN: reason' in ${SPECTRA_DIR}/accepted-tasks."
+    echo "  'NNN: reason' in ${SPECTRA_DIR}/accepted-tasks. If a task changed after you accepted"
+    echo "  it, its line no longer counts: edit the reason to confirm it again."
     return 1
 }
 

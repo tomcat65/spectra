@@ -106,7 +106,7 @@ safety warnings, including subscription auth and ambient model API keys. Add
     spectra-quality-gate.sh         #   Language-aware lint/format pre-checks (5 languages)
     spectra-structured.py           #   Typed parser/status/metrics helper (Python)
     spectra-bmad-v7.py              #   Finds and orders BMad V7 tickets for spectra-plan (Python)
-  tests/                            # Test suites (896 tests across 44 suite buckets)
+  tests/                            # Test suites (907 tests across 44 suite buckets)
     run-tests.sh                    #   Test runner (aggregates all suites)
     test-plan-validate.sh           #   Plan schema validation (11 tests)
     test-assess.sh                  #   Assessment + BMAD/plan bridge fixtures (26 tests)
@@ -150,8 +150,8 @@ safety warnings, including subscription auth and ambient model API keys. Add
     test-worktrees.sh               #   Builders in separate worktrees (23 tests)
     test-run-gates.sh               #   Evidence needed before a run counts as done (47 tests)
     test-run-safety.sh              #   Your files, branches and failed work are safe (64 tests)
-    test-run-records.sh             #   A result counts only for the code it was about (37 tests)
-    test-run-isolation.sh           #   Runs don't touch your other files (24 tests)
+    test-run-records.sh             #   A result counts only for the code it was about (41 tests)
+    test-run-isolation.sh           #   Runs don't touch your other files (31 tests)
     run-harness.sh                  #   Stub agents and projects for the three test-run-* above
   .github/workflows/
     spectra-ci.yml                  #   CI pipeline (Lint, Tests, Wiring jobs)
@@ -704,13 +704,13 @@ To fix manually and continue:
 - **A builder** that fails, times out or raises STUCK fails the attempt, whatever it left behind. One that changes nothing must say why in its report (`No change needed: …`).
 - **A commit** must succeed before its task is complete. While a task is verified, its commit is on the run branch; if the task fails, the commit is taken back.
 - **A result holds** only for the task, the code, the installed dependencies and the local settings it was about. If the task changed, or its commit is not on this branch, it is built again. If other code or a dependency changed, its checks run again. Before the final review, the Verify command of every earlier task runs once more on the final code, so a later task can't break an earlier one unnoticed. `--fresh` builds everything again.
-- **A ticked box** in `plan.md` is not evidence. To vouch for a task yourself, add a line `NNN: reason` to `.spectra/accepted-tasks` while no run is going on. An accepted task is never built or checked.
+- **A ticked box** in `plan.md` is not evidence. To vouch for a task yourself, add a line `NNN: reason` to `.spectra/accepted-tasks` while no run is going on. An accepted task is not built or checked, as long as its definition stays the same. If you change the task, edit the reason to confirm it again.
 - **A run** is COMPLETE only when every task is done and the final review approves the branch. Anything else ends with a non-zero exit.
 
 ## What SPECTRA Does to Your Repository
 
 - It starts only from a clean checkout. Commit, stash or ignore your changes first. Don't edit the project while it runs: if something changes during verification, the run stops and leaves everything in place.
-- It commits only to its run branch, `spectra/run-…`. `--resume` uses exactly the branch in the checkpoint. If that is not a `spectra/run-…` branch, or git can't switch to it, nothing runs.
+- It commits only to its run branch, `spectra/run-…`. `--resume` uses exactly the branch in the checkpoint. If that is not a `spectra/run-…` branch, or git can't switch to it, nothing runs. A file of yours that git ignores is never replaced: the run stops and names it.
 - Commits, your commit hooks, the verifier and the checks also run in separate worktrees, so they never touch files you are editing.
 - Dependency folders that git ignores (`node_modules`, `.venv`, `venv`, `vendor`) and local settings (`.env*`, `settings.local.json`) are copied into each worktree, never linked. What an agent installs or changes there is kept for later tasks only if its task passes, and never reaches your folder: the run tells you when you need to install something yourself. Large dependency folders make each task slower.
 - The checks see the committed code, those copies, and from `.spectra/` only `plan.md`, `project.yaml` and `verify.yaml`. A Verify command can't rely on other files in `.spectra/`.
@@ -891,7 +891,7 @@ SPECTRA includes a GitHub Actions CI pipeline (`.github/workflows/spectra-ci.yml
 | Job | What It Checks |
 |-----|---------------|
 | **Lint** | Canonical `scripts/spectra-ci-lint.sh`: syntax, manifest-backed module anti-drift (14 modules), ShellCheck errors/ratchet, suppression rationales, actionlint |
-| **Tests** | Full test suite via `tests/run-tests.sh` (896 tests across 44 suite buckets) |
+| **Tests** | Full test suite via `tests/run-tests.sh` (907 tests across 44 suite buckets) |
 | **Wiring** | Anti-bypass guard (`SPECTRA_SKIP_WIRING` blocked in CI), wiring verification against pass/fail fixtures |
 
 The **ShellCheck ratchet** enforces a per-file, per-rule warning baseline (`shellcheck-baseline.json`). New warnings must be fixed before merge — the baseline can only decrease, never increase. Run `bin/spectra-shellcheck-ratchet.sh --update-baseline` locally to regenerate after fixing warnings.

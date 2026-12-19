@@ -144,6 +144,23 @@ run_loop --resume
 check "never commits to main" refused
 
 
+echo "  Scenario: an accepted task is changed"
+new_project accepted false
+sed -i 's/^- \[ \] 001/- [x] 001/' "${P}/.spectra/plan.md"
+echo "001: looked at it" > "${P}/.spectra/accepted-tasks"
+run_loop --skip-planning
+run_loop --skip-planning
+check "the acceptance holds while the task is the same" test "$RC-$(calls build)" = 0-0
+sed -i 's/^  - works/  - works offline too/' "${P}/.spectra/plan.md"
+run_loop --skip-planning
+check "but not once it changed" refused
+sed -i 's/looked at it/looked at it again/' "${P}/.spectra/accepted-tasks"
+run_loop --skip-planning
+check "until the user confirms it" test "$RC-$(calls build)" = 0-0
+sed -i 's/^  - works offline too/  - works/' "${P}/.spectra/plan.md"
+run_loop --skip-planning --fresh
+check "--fresh does not bring an old acceptance back" test "$RC-$(calls build)" != 0-0
+
 echo "  Scenario: what belongs to a task"
 new_project heading 'grep -q good file.txt'
 sed -i '/^- Verify:/i## Validation' "${P}/.spectra/plan.md"
