@@ -82,6 +82,8 @@ parallel_build() {
 
     local isolate="${ISOLATE_BUILDS:-false}" before=""
     [[ "$isolate" == true ]] || before=$(_checkout_state)
+    local accepted="${SPECTRA_DIR:-.spectra}/accepted-tasks" accepted_before
+    accepted_before=$(cat "$accepted" 2>/dev/null || true)
 
     for idx in "${batch[@]}"; do
         local task_id="${TASK_IDS[$idx]}"
@@ -157,6 +159,13 @@ parallel_build() {
             failed=true
         fi
     done
+
+    # Only the user accepts tasks, and not while a builder could be writing
+    if [[ "$(cat "$accepted" 2>/dev/null || true)" != "$accepted_before" ]]; then
+        mv "$accepted" "${accepted}.changed" 2>/dev/null || true
+        [[ -z "$accepted_before" ]] || echo "$accepted_before" > "$accepted"
+        echo "  ${accepted} changed while builders were running, so the change was set aside in ${accepted}.changed"
+    fi
 
     # A builder that failed is never verified, whatever it left behind
     for i in "${!batch_task_ids[@]}"; do

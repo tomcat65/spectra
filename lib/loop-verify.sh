@@ -5,7 +5,7 @@
 #   Globals required:
 #     verify_prompt():  TASK_IDS[]
 #     oracle_classify(): DRY_RUN, LOGS_DIR
-#     run_task_checks(): LOGS_DIR, SPECTRA_HOME, CHECKS_TIMEOUT
+#     run_task_checks(): LOGS_DIR, SPECTRA_HOME, CHECKS_TIMEOUT, ISOLATE_BUILDS
 #
 # Exports:
 #   verify_prompt(), run_task_checks(), oracle_classify()
@@ -41,12 +41,23 @@ run_task_checks() {
     local task_id="$1"
     local log="${LOGS_DIR}/task-${task_id}-checks.log"
     local report="${LOGS_DIR}/task-${task_id}-verify-script.md"
-    local rc=0
+    local rc=0 dir="." name="${task_id}-checks"
 
     rm -f "$report"
-    timeout -k 10 "${CHECKS_TIMEOUT:-1800}" \
+    # A clean copy of the commit: files that exist only in the checkout don't count
+    if [[ "${ISOLATE_BUILDS:-false}" == true ]]; then
+        dir=$(_worktree_path "$name")
+        [[ ! -e "$dir" ]] || _worktree_remove "$dir"  # from a run that was killed
+        worktree_create "$name" > "$log" 2>&1 || rc=1
+        dir=$(worktree_workdir "$name")
+    fi
+    [[ $rc -ne 0 ]] || timeout -k 10 "${CHECKS_TIMEOUT:-1800}" env -C "$dir" \
         "${SPECTRA_HOME}/bin/spectra-verify.sh" --task "$task_id" --no-wiring-proof \
         > "$log" 2>&1 < /dev/null || rc=$?
+    if [[ "$dir" != "." ]]; then
+        cp "${dir}/${report}" "$report" 2>/dev/null || true
+        _worktree_remove "$(_worktree_path "$name")"
+    fi
     [[ $rc -eq 0 ]] && return 0
 
     {

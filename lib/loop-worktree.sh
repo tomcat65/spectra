@@ -4,18 +4,23 @@
 # Every builder in a git project works in its own detached worktree, so nothing
 # unfinished reaches the user's checkout. When a builder exits, its changes are
 # saved as a patch and the worktree is removed. A builder that failed stops
-# there. Otherwise the patch becomes a candidate: one commit on the run branch,
-# which is verified and then either kept or taken back off the branch.
+# there. Otherwise the patch becomes a candidate: one commit, made in a separate
+# worktree so that hooks never see the user's files. Its exact ID is written to
+# the CANDIDATE signal before the run branch moves to it. It is then verified,
+# and either kept or taken back off the branch.
 #
 # Files in .spectra/logs/:
 #   task-N-attempt.patch     the attempt being handled now
 #   task-N-unmerged.patch    the last attempt that failed; the retry starts from it
 #   task-N-unmerged-K.patch  older failed attempts
+#   Each has a .meta file beside it: the task's definition and the base commit.
 #
 # Contract:
 #   Globals required: SPECTRA_DIR, LOGS_DIR, SIGNALS_DIR, BRANCH_NAME
-#   Globals optional: USE_WORKTREES (default true), SPECTRA_WORKTREE_ROOT
-#   Functions required: state_paths(), changed_files(), on_run_branch()
+#   Globals optional: USE_WORKTREES (default true), SPECTRA_WORKTREE_ROOT,
+#                     RUN_TIP (the commit the run branch must be at)
+#   Functions required: state_paths(), changed_files(), on_run_branch(),
+#                       task_digest(), verified_commit(), structured_plan_set_status()
 #
 # Exports:
 #   worktree_usable(), worktree_create(), worktree_workdir(), worktree_harvest(),
@@ -46,20 +51,25 @@ worktree_workdir() {
 }
 
 # worktree_usable — can builders work in worktrees here?
-#   Returns 1 when they can't, with the reason on stdout if this is a git project.
+#   Returns 1 to build in the checkout (not a git project, or --no-worktrees),
+#   and 2, with the reason on stdout, when the run should not start.
 worktree_usable() {
     git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
-    local reason=""
     if [[ "${USE_WORKTREES:-true}" != true ]]; then
-        reason="--no-worktrees was given"
-    elif ! git rev-parse --verify -q HEAD >/dev/null; then
-        reason="the repository has no commits yet"
-    elif [[ -f "$(git rev-parse --show-toplevel)/.gitmodules" ]]; then
-        reason="the repository uses submodules"
+        echo "  --no-worktrees: building in the checkout, one task at a time. Failed work stays"
+        echo "  in your files, and commits a builder makes itself stay on the run branch."
+        return 1
     fi
-    [[ -z "$reason" ]] && return 0
-    echo "  Building one task at a time in the checkout: ${reason}."
-    return 1
+    local reason=""
+    if ! git rev-parse --verify -q HEAD >/dev/null; then
+        reason="the repository has no commits yet. Make a first commit"
+    elif [[ -f "$(git rev-parse --show-toplevel)/.gitmodules" ]]; then
+        reason="the repository uses submodules, which worktrees don't support"
+    fi
+    [[ -n "$reason" ]] || return 0
+    echo "  Not started: ${reason}."
+    echo "  Or use --no-worktrees to build in the checkout, where failed work is not kept apart."
+    return 2
 }
 
 # _worktree_diff — write everything a builder changed, committed or not.
@@ -138,7 +148,11 @@ worktree_create() {
         [[ ! -s "${LOGS_DIR}/task-${task_id}-attempt.patch" ]] || _keep_failed_patch "$task_id"
         path="$(cd "$LOGS_DIR" && pwd)/task-${task_id}-unmerged.patch"
         if [[ -s "$path" ]]; then
-            if git -C "$wt" apply --whitespace=nowarn "$path" 2>/dev/null; then
+            local digest="" base=""
+            read -r digest base < "${path%.patch}.meta" 2>/dev/null || true
+            if [[ "$digest" != "$(task_digest "$task_id")" ]] || ! git merge-base --is-ancestor "${base:-none}" HEAD 2>/dev/null; then
+                echo "  Task ${task_id}: the task or the branch changed since the previous attempt, so it is not reused; see ${path}"
+            elif git -C "$wt" apply --whitespace=nowarn "$path" 2>/dev/null; then
                 echo "  Task ${task_id}: starting from the previous attempt's work"
             else
                 echo "  Task ${task_id}: the previous attempt no longer fits; see ${path}"
@@ -148,18 +162,18 @@ worktree_create() {
     touch "${wt}.started"
 }
 
-# Bring back the reports, signals and agent memory a builder wrote. The plan,
-# guardrails and lessons belong to the orchestrator and are left alone.
+# Bring back the task's own reports, its two signals and agent memory. Anything
+# else in .spectra (plan, reviews, checkpoints, accepted tasks) is not a
+# builder's to write.
 _worktree_collect_state() {
-    local wt="$1" work="$2" file rel
+    local task_id="$1" wt="$2" work="$3" file rel
     while IFS= read -r -d '' file; do
         rel="${file#"${work}/"}"
         case "$rel" in
-            .spectra/plan.md|.spectra/plan.json|.spectra/guardrails.md|.spectra/lessons*) continue ;;
             .spectra/signals/STUCK|.spectra/signals/NEGOTIATE)
                 # Two builders may raise the same signal; keep both messages.
                 cat "$file" >> "${SIGNALS_DIR}/$(basename "$rel")" ;;
-            *)
+            .spectra/logs/task-"${task_id}"-*.md|.claude/agent-memory/*)
                 mkdir -p "$(dirname "$rel")"
                 cp -a "$file" "$rel" ;;
         esac
@@ -168,16 +182,19 @@ _worktree_collect_state() {
 
 # The attempt failed: keep its patch for the retry, and older ones beside it.
 _keep_failed_patch() {
-    local attempt="${LOGS_DIR}/task-$1-attempt.patch" kept="${LOGS_DIR}/task-$1-unmerged.patch" n=1
-    if [[ ! -s "$attempt" ]]; then
-        rm -f "$attempt"
+    local attempt="${LOGS_DIR}/task-$1-attempt" kept="${LOGS_DIR}/task-$1-unmerged" n=1
+    if [[ ! -s "${attempt}.patch" ]]; then
+        rm -f "${attempt}.patch" "${attempt}.meta"
         return 0
     fi
-    if [[ -s "$kept" ]] && ! cmp -s "$attempt" "$kept"; then
-        while [[ -e "${kept%.patch}-${n}.patch" ]]; do n=$((n + 1)); done
-        mv "$kept" "${kept%.patch}-${n}.patch"
+    if [[ -s "${kept}.patch" ]] && ! cmp -s "${attempt}.patch" "${kept}.patch"; then
+        while [[ -e "${kept}-${n}.patch" ]]; do n=$((n + 1)); done
+        mv "${kept}.patch" "${kept}-${n}.patch"
+        mv "${kept}.meta" "${kept}-${n}.meta" 2>/dev/null || true
     fi
-    mv "$attempt" "$kept"
+    rm -f "${kept}.meta"
+    mv "${attempt}.meta" "${kept}.meta" 2>/dev/null || true
+    mv "${attempt}.patch" "${kept}.patch"
 }
 
 # attempt_failed — fail this attempt without asking the verifier.
@@ -198,7 +215,8 @@ worktree_harvest() {
     # A report copied in from an earlier attempt says nothing about this one
     find "${work}/.spectra/logs" -name "task-${task_id}-build.md" ! -newer "${wt}.started" -delete 2>/dev/null || true
     rm -f "${LOGS_DIR}/task-${task_id}-build.md"
-    _worktree_collect_state "$wt" "$work"
+    _worktree_collect_state "$task_id" "$wt" "$work"
+    echo "$(task_digest "$task_id") $(cat "${wt}.base")" > "${patch%.patch}.meta"
     if ! _worktree_diff "$wt" "$patch" 2> "${LOGS_DIR}/task-${task_id}-integrate.log"; then
         rm -f "$patch"
         attempt_failed "$task_id" "The changes in ${wt} could not be read. See ${LOGS_DIR}/task-${task_id}-integrate.log."
@@ -221,41 +239,80 @@ _report_commit() {
     printf '\n## Commit under review\n- Commit: %s\n' "$sha" >> "$report"
 }
 
+# Make the commit for a patch, away from the checkout. Prints its ID.
+#   Args: task_id, patch, title, log
+_commit_apart() {
+    local name="$1-commit" patch="$2" title="$3" log="$4" wt sha="" ignore branch
+    wt=$(_worktree_path "$name")
+    [[ ! -e "$wt" ]] || _worktree_remove "$wt"  # from a run that was killed
+    ignore="${wt}.ignore"
+    # Hooks may look at the branch name. The run branch itself is checked out
+    # already, so use a temporary one that starts with the same name.
+    branch="${BRANCH_NAME}-task-${name}"
+    if worktree_create "$name" > "$log" 2>&1 \
+        && git -C "$wt" -c core.hooksPath=/dev/null checkout -q -B "$branch" 2> "$log" \
+        && git -C "$wt" apply --index --whitespace=nowarn "$patch" 2> "$log"; then
+        # A hook may run git add: keep SPECTRA's state and the linked
+        # dependencies out of it, whether tracked or not. ("node_modules/" in
+        # .gitignore does not match a symlink.)
+        local -a kept_out=()
+        mapfile -t kept_out < <(sed 's|^|:(top,literal)|' "${wt}.excludes")
+        git -C "$wt" ls-files -z -- "${kept_out[@]}" \
+            | git -C "$wt" update-index -z --skip-worktree --stdin
+        {
+            cat "$(git config --type=path core.excludesFile || echo "${XDG_CONFIG_HOME:-${HOME}/.config}/git/ignore")" 2>/dev/null || true
+            sed 's|^|/|' "${wt}.excludes"
+        } > "$ignore"
+        if git -C "$wt" -c core.excludesFile="$ignore" commit -q -m "$title" > "$log" 2>&1; then
+            sha=$(git -C "$wt" rev-parse HEAD)
+        else
+            echo "git refused the commit (pre-commit hook or git configuration)." >> "$log"
+        fi
+    else
+        echo "The changes do not fit the current code. Another task built at the same time probably changed the same lines." >> "$log"
+    fi
+    rm -f "$ignore"
+    _worktree_remove "$wt"
+    git branch -q -D "$branch" 2>/dev/null || true
+    [[ -n "$sha" ]] && echo "$sha"
+}
+
 # candidate_commit — put one attempt on the run branch, to be verified.
 #   Args: task_id, title
 #   Returns 1 when the attempt failed (see ATTEMPT_FAILED_<id>), and 2 when the
 #   checkout is not as the loop left it. The branch is unchanged in both cases.
 candidate_commit() {
-    local task_id="$1" title="$2" top patch log base
+    local task_id="$1" title="$2" top patch log path journal="${SIGNALS_DIR}/CANDIDATE"
     top=$(git rev-parse --show-toplevel)
     patch="$(cd "$LOGS_DIR" && pwd)/task-${task_id}-attempt.patch"
     log="$(cd "$LOGS_DIR" && pwd)/task-${task_id}-integrate.log"
-    if ! on_run_branch || ! git diff --cached --quiet; then
+    CANDIDATE_BASE=$(git rev-parse HEAD)
+    CANDIDATE_SHA="$CANDIDATE_BASE"
+    if [[ "$CANDIDATE_BASE" != "${RUN_TIP:-$CANDIDATE_BASE}" ]] || ! candidate_intact > /dev/null; then
         return 2
     fi
-    base=$(git rev-parse HEAD)
-    CANDIDATE_BASE="$base"
-    CANDIDATE_SHA="$base"
     if [[ -s "$patch" ]]; then
-        # git apply is all-or-nothing: a patch that does not fit changes nothing.
-        if ! git -C "$top" apply --index --whitespace=nowarn "$patch" 2> "$log"; then
-            attempt_failed "$task_id" "Its changes do not fit the current code. Another task built at the same time probably changed the same lines."$'\n'"$(tail -20 "$log")"
+        if ! CANDIDATE_SHA=$(_commit_apart "$task_id" "$patch" "feat(task-${task_id}): ${title}" "$log"); then
+            CANDIDATE_SHA="$CANDIDATE_BASE"
+            attempt_failed "$task_id" "$(tail -20 "$log")"
             return 1
         fi
-        printf '%s %s %s\n' "$task_id" "$base" "$BRANCH_NAME" > "${SIGNALS_DIR}/CANDIDATE"
-        if ! git commit -q -m "feat(task-${task_id}): ${title}" > "$log" 2>&1; then
-            # The index was clean, so every staged path is this patch's. A hook
-            # may have edited the files, so restore them instead of reversing.
-            git diff --cached --name-only -z --no-renames HEAD \
-                | GIT_LITERAL_PATHSPECS=1 git -C "$top" restore --source=HEAD --staged --worktree \
-                    --pathspec-from-file=- --pathspec-file-nul 2>> "$log" || return 2
-            rm -f "${SIGNALS_DIR}/CANDIDATE"
-            attempt_failed "$task_id" "git refused the commit (pre-commit hook or git configuration)."$'\n'"$(tail -20 "$log")"
-            return 1
+        # git would replace ignored files without asking
+        while IFS= read -r -d '' path; do
+            if [[ -e "${top}/${path}" ]] || [[ -L "${top}/${path}" ]]; then
+                attempt_failed "$task_id" "The task adds ${path}, but an untracked file with that name is already in the checkout."
+                return 1
+            fi
+        done < <(git diff -z --name-only --no-renames --diff-filter=A "$CANDIDATE_BASE" "$CANDIDATE_SHA")
+
+        # Written before the branch moves, so a restart knows exactly what is ours
+        printf '%s %s %s %s\n' "$task_id" "$CANDIDATE_BASE" "$BRANCH_NAME" "$CANDIDATE_SHA" > "${journal}.new"
+        mv "${journal}.new" "$journal"
+        # Only a fast-forward, which also refuses to touch files with local changes
+        if ! on_run_branch || ! git -c core.hooksPath=/dev/null merge -q --ff-only "$CANDIDATE_SHA" > "$log" 2>&1; then
+            [[ "$(git rev-parse HEAD)" == "$CANDIDATE_SHA" ]] || rm -f "$journal"
+            return 2
         fi
-        CANDIDATE_SHA=$(git rev-parse HEAD)
-        # The last field tells a restart which commit to take back
-        printf '%s %s %s %s\n' "$task_id" "$base" "$BRANCH_NAME" "$CANDIDATE_SHA" > "${SIGNALS_DIR}/CANDIDATE"
     fi
     rm -f "$log"
     _report_commit "$task_id" "$CANDIDATE_SHA"
@@ -279,9 +336,12 @@ candidate_intact() {
     return 1
 }
 
-# Called once the task is recorded as complete.
+# Called once the task is recorded as verified.
 candidate_accept() {
-    rm -f "${SIGNALS_DIR}/CANDIDATE" "${LOGS_DIR}/task-$1-attempt.patch"
+    # RATIONALE: the loop compares RUN_TIP with HEAD before finishing
+    # shellcheck disable=SC2034
+    RUN_TIP="$CANDIDATE_SHA"
+    rm -f "${SIGNALS_DIR}/CANDIDATE" "${LOGS_DIR}/task-$1-attempt".{patch,meta}
 }
 
 # candidate_reject — take the candidate back off the branch, keeping its patch.
@@ -304,14 +364,14 @@ candidate_recover() {
     read -r task_id CANDIDATE_BASE branch CANDIDATE_SHA < "$journal" || true
     [[ "$(git symbolic-ref --short -q HEAD)" == "$branch" ]] || return 0
     head=$(git rev-parse HEAD)
-    if [[ "$head" == "$CANDIDATE_BASE" ]] \
-        || grep -qE "^- \[[xX]\] ${task_id}:" "${SPECTRA_DIR}/plan.md"; then
+    if [[ "$head" == "$CANDIDATE_BASE" ]]; then
         rm -f "$journal"
         return 0
-    fi
-    # Killed between the commit and the second journal entry
-    if [[ -z "$CANDIDATE_SHA" ]] && [[ "$(git rev-parse -q --verify 'HEAD^')" == "$CANDIDATE_BASE" ]]; then
-        CANDIDATE_SHA="$head"
+    elif [[ -n "$CANDIDATE_SHA" ]] && [[ "$(verified_commit "$task_id")" == "$CANDIDATE_SHA" ]]; then
+        # Verified and recorded; only the bookkeeping was cut short
+        structured_plan_set_status "$task_id" "complete"
+        rm -f "$journal"
+        return 0
     fi
     if [[ "$head" != "$CANDIDATE_SHA" ]] || ! candidate_reject "$task_id"; then
         echo "  Not started: an earlier run stopped while verifying Task ${task_id}, and ${branch} has changed since."

@@ -720,15 +720,29 @@ else
     candidate_recover || exit 1  # before a new branch can start from it
     setup_branch || exit 1
     candidate_recover || exit 1
+    # --fresh builds everything again
+    [[ "${FRESH_BRANCH:-false}" == false ]] || rm -f "${SIGNALS_DIR}/VERIFIED" "${CHECKPOINT_FILE}"
 fi
 
 # ══════════════════════════════════════════════════════════════
 # PHASE 1: PLANNING (if not skipped)
 # ══════════════════════════════════════════════════════════════
 
+# A review counts for the files as they were when it started
+finish_plan_review() {
+    if [[ $PLAN_REVIEW_EXIT -ne 0 ]]; then
+        record_plan_review "failed"
+        signal_stuck "The plan reviewer failed (exit ${PLAN_REVIEW_EXIT}), so its verdict does not count. See ${SIGNALS_DIR}/plan-review.md"
+    elif [[ "$(compute_review_checksum)" != "$REVIEWED_CHECKSUM" ]]; then
+        record_plan_review "changed"
+        signal_stuck "The planning files changed while they were being reviewed. Check them and run again for a new review."
+    fi
+    record_plan_review "$REVIEWED_CHECKSUM"
+}
+
 PLAN_STATE=$(plan_review_state)
-if [[ "$SKIP_PLANNING" == true ]] && [[ "$PLAN_STATE" != rejected ]]; then
-    [[ "$PLAN_STATE" != unknown ]] || echo "  Note: the plan has no valid review (it changed, or the review was unclear). Building it as asked."
+# A plan that was reviewed and then changed is reviewed again, whatever the flags
+if [[ "$SKIP_PLANNING" == true ]] && [[ "$PLAN_STATE" != rejected && "$PLAN_STATE" != unknown ]]; then
     PLAN_STATE="skipped"
 fi
 
@@ -768,11 +782,13 @@ elif [[ "$PLAN_STATE" == "none" || "$PLAN_STATE" == "unknown" ]]; then
         fi
 
         echo "  Spawning spectra-reviewer (Sonnet) for plan validation..."
+        REVIEWED_CHECKSUM=$(compute_review_checksum)
+        PLAN_REVIEW_EXIT=0
         "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-reviewer -p --permission-mode plan --fallback-model haiku \
             --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
             "Review all planning artifacts in .spectra/ (constitution.md, plan.md, prd.md if present). Output your verdict following the exact format in your instructions. Include a 'Verdict:' line (APPROVED, APPROVED_WITH_WARNINGS, or REJECTED)." \
-            2>&1 | tee "${LOGS_DIR}/plan-review.log" "${SIGNALS_DIR}/plan-review.md" || true
-        record_plan_review
+            2>&1 | tee "${LOGS_DIR}/plan-review.log" "${SIGNALS_DIR}/plan-review.md" || PLAN_REVIEW_EXIT=$?
+        finish_plan_review
 
         if [[ -f "${SIGNALS_DIR}/plan-review.md" ]]; then
             VERDICT=$(extract_verdict "${SIGNALS_DIR}/plan-review.md" "verdict" APPROVED APPROVED_WITH_WARNINGS REJECTED)
@@ -810,11 +826,13 @@ elif [[ "$PLAN_STATE" == "none" || "$PLAN_STATE" == "unknown" ]]; then
                     fi
 
                     rm -f "${SIGNALS_DIR}/plan-review.md"
+                    REVIEWED_CHECKSUM=$(compute_review_checksum)
+                    PLAN_REVIEW_EXIT=0
                     "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-reviewer -p --permission-mode plan --fallback-model haiku \
                         --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
                         "Re-review the revised planning artifacts in .spectra/. This is the second review. Output your verdict with a 'Verdict:' line." \
-                        2>&1 | tee "${LOGS_DIR}/plan-re-review.log" "${SIGNALS_DIR}/plan-review.md" || true
-                    record_plan_review
+                        2>&1 | tee "${LOGS_DIR}/plan-re-review.log" "${SIGNALS_DIR}/plan-review.md" || PLAN_REVIEW_EXIT=$?
+                    finish_plan_review
 
                     RE_VERDICT=$(extract_verdict "${SIGNALS_DIR}/plan-review.md" "verdict" APPROVED APPROVED_WITH_WARNINGS REJECTED)
                     [[ -z "$RE_VERDICT" ]] && RE_VERDICT="UNKNOWN"
@@ -920,18 +938,33 @@ if [[ "$RESUME" == true ]]; then
     restore_checkpoint || true
 fi
 
-# ── A ticked box is not evidence ──
-# Every task counted as done was verified by the loop, or accepted by the user
-# on a line "NNN: reason" in .spectra/accepted-tasks.
+# One builder per worktree, or one at a time in the checkout. Outside git there
+# are no commits to mix up, so independent tasks still share the folder.
+ISOLATE_BUILDS=false
+RUN_TIP=""
 if [[ "$DRY_RUN" == false ]]; then
-    UNVERIFIED=$(unverified_tasks)
-    if [[ -n "$UNVERIFIED" ]]; then
-        echo ""
-        echo "  Not started: the plan marks these tasks as done, but the loop has no record of verifying them: ${UNVERIFIED}"
-        echo "  Change [x] back to [ ] to have them built, or accept them yourself with a line"
-        echo "  'NNN: reason' in ${SPECTRA_DIR}/accepted-tasks."
-        exit 1
+    WORKTREE_EXIT=0
+    worktree_usable || WORKTREE_EXIT=$?
+    case $WORKTREE_EXIT in
+        0) ISOLATE_BUILDS=true
+           RUN_TIP=$(git rev-parse HEAD) ;;
+        2) exit 1 ;;
+        *) ! git rev-parse --is-inside-work-tree >/dev/null 2>&1 || MAX_BATCH_SIZE=1 ;;
+    esac
+fi
+
+# ── A ticked box is not evidence ──
+# Every task counted as done was verified by the loop and still holds, or was
+# accepted by the user in .spectra/accepted-tasks.
+if [[ "$DRY_RUN" == false ]]; then
+    if [[ "${FRESH_BRANCH:-false}" == true ]]; then
+        for ((i=0; i<${#TASK_IDS[@]}; i++)); do
+            ! task_accepted "${TASK_IDS[$i]}" || continue
+            TASK_STATUS[$i]="pending"
+            structured_plan_set_status "${TASK_IDS[$i]}" "pending"
+        done
     fi
+    recheck_completed || exit 1
     # Resuming after a stop means the cause was dealt with: try stuck tasks again
     if [[ "$RESUME" == true ]]; then
         for ((i=0; i<${#TASK_IDS[@]}; i++)); do
@@ -981,17 +1014,6 @@ fi
 # ══════════════════════════════════════════════════════════════
 # PHASE 3: MAIN EXECUTION LOOP
 # ══════════════════════════════════════════════════════════════
-
-# One builder per worktree, or one at a time in the checkout. Outside git there
-# are no commits to mix up, so independent tasks still share the folder.
-ISOLATE_BUILDS=false
-if [[ "$DRY_RUN" == false ]]; then
-    if worktree_usable; then
-        ISOLATE_BUILDS=true
-    elif git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        MAX_BATCH_SIZE=1
-    fi
-fi
 
 # The branch can't be put back as it was: stop, and leave everything in place.
 stop_with_candidate() { # task id, what is different
@@ -1170,7 +1192,7 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
             candidate_commit "$task_id" "$task_title" || CANDIDATE_EXIT=$?
             case $CANDIDATE_EXIT in
                 0) CANDIDATE_OPEN=true ;;
-                2) stop_with_candidate "$task_id" "The checkout must be on ${BRANCH_NAME} with nothing staged." ;;
+                2) stop_with_candidate "$task_id" "The checkout must be on ${BRANCH_NAME} at commit ${RUN_TIP:0:12}, without changes to tracked files." ;;
             esac
         fi
 
@@ -1262,6 +1284,8 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
             # ── PASS (verifier, checks and commit) ──
             echo "    Task ${task_id} PASSED (iteration ${iteration})"
             TASK_STATUS[$idx]="complete"
+            # The record comes first; the checkpoint and the tick follow from it
+            record_verified "$task_id"
 
             # Update plan.md checkbox
             task_line="${TASK_LINES[$idx]}"
@@ -1495,6 +1519,18 @@ for ((i=0; i<${#TASK_IDS[@]}; i++)); do
     [[ "${TASK_STATUS[$i]}" == complete ]] || UNFINISHED="${UNFINISHED:+${UNFINISHED}, }${TASK_IDS[$i]} (${TASK_STATUS[$i]})"
 done
 
+# What is reviewed and reported must be the commits that were verified
+require_run_tip() { # when
+    [[ "$ISOLATE_BUILDS" == true ]] || return 0
+    # RATIONALE: candidate_intact() in lib/loop-worktree.sh reads it
+    # shellcheck disable=SC2034
+    CANDIDATE_SHA="$RUN_TIP"
+    local why
+    why=$(candidate_intact) && return 0
+    write_checkpoint
+    signal_stuck "The project changed $1. ${why} Commit or undo the change, delete STUCK and use --resume to check the tasks again."
+}
+
 if [[ -z "$UNFINISHED" ]] && [[ $TOTAL -gt 0 ]] && { [[ "$DRY_RUN" == true ]] || [[ $DONE -eq $TOTAL ]]; }; then
     echo ""
     echo "  Phase 5: Final Review"
@@ -1502,6 +1538,7 @@ if [[ -z "$UNFINISHED" ]] && [[ $TOTAL -gt 0 ]] && { [[ "$DRY_RUN" == true ]] ||
 
     FINAL_VERDICT=""
     if [[ "$DRY_RUN" == false ]]; then
+        require_run_tip "after its last task was verified"
         write_final_report  # the reviewer reads it
         echo "  Spawning spectra-reviewer (Sonnet) for final PR review..."
         for review_try in 1 2; do
@@ -1557,6 +1594,7 @@ if [[ -z "$UNFINISHED" ]] && [[ $TOTAL -gt 0 ]] && { [[ "$DRY_RUN" == true ]] ||
             write_checkpoint
             signal_stuck "All tasks passed, but the final review did not approve the branch (verdict: ${FINAL_VERDICT:-none}). See ${LOGS_DIR}/pr-review.md"
         fi
+        require_run_tip "during the final review"
         signal_complete
         write_final_report
         write_checkpoint

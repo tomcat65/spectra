@@ -166,6 +166,8 @@ SPECTRA_DIR=.spectra LOGS_DIR=.spectra/logs SIGNALS_DIR=.spectra/signals BRANCH_
 source "${SPECTRA_HOME}/lib/loop-git.sh"
 # shellcheck source=/dev/null
 source "${SPECTRA_HOME}/lib/loop-worktree.sh"
+# shellcheck source=/dev/null
+source "${SPECTRA_HOME}/lib/loop-checkpoint.sh"
 integrate() { worktree_harvest "$1" && candidate_commit "$1" "$2"; }
 
 worktree_create 001

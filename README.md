@@ -149,7 +149,7 @@ safety warnings, including subscription auth and ambient model API keys. Add
     test-bmad-v7.sh                 #   BMad V7 ticket import (20 tests)
     test-worktrees.sh               #   Builders in separate worktrees (23 tests)
     test-run-gates.sh               #   Evidence needed before a run counts as done (47 tests)
-    test-run-safety.sh              #   Your files, branches and failed work are safe (64 tests)
+    test-run-safety.sh              #   Your files, branches and failed work are safe (93 tests)
   .github/workflows/
     spectra-ci.yml                  #   CI pipeline (Lint, Tests, Wiring jobs)
   templates/                        # Project scaffolding templates
@@ -696,17 +696,19 @@ To fix manually and continue:
 
 `spectra-loop` stops with a STUCK signal and a non-zero exit instead of guessing:
 
-- **A plan** is built only after the reviewer approved that exact plan. A plan that changed since its review is reviewed again, and is never overwritten. So is one whose PRD, architecture, goals, non-goals or constitution changed. `--skip-planning` and `--resume` skip the review, but still refuse a rejected plan. `--plan-only` always stops before building.
-- **A task** needs an explicit PASS from the verifier. The loop then runs the task's `Verify` command and the project's test suite itself. If either fails, the task fails whatever the verifier said, and the next builder sees the output. The checks are stopped after `CHECKS_TIMEOUT` seconds (default 1800).
+- **A plan** is built only after the reviewer approved that exact plan. A plan that changed since its review is reviewed again, and is never overwritten. So is one whose PRD, architecture, goals, non-goals or constitution changed. `--skip-planning` and `--resume` go past a plan that was never reviewed, but not past one that was rejected or that changed after its review. `--plan-only` always stops before building.
+- **A task** needs an explicit PASS from the verifier. The loop then runs the task's `Verify` command and the project's test suite itself, in a clean copy of the commit. Files that are only in your folder don't count there, except installed dependencies such as `node_modules`. Nothing may follow the closing backtick on the `Verify` line. If either fails, the task fails whatever the verifier said, and the next builder sees the output. The checks are stopped after `CHECKS_TIMEOUT` seconds (default 1800).
 - **A builder** that fails, times out or raises STUCK fails the attempt, whatever it left behind. One that changes nothing must say why in its report (`No change needed: …`).
 - **A commit** must succeed before its task is complete. While a task is verified, its commit is on the run branch; if the task fails, the commit is taken back.
-- **A ticked box** in `plan.md` is not evidence. To vouch for a task yourself, add a line `NNN: reason` to `.spectra/accepted-tasks`.
+- **A result holds** only for the task and the code it was about. If the task changed, or its commit is not on this branch, it is built again. If only other code changed, its checks run again. `--fresh` builds everything again.
+- **A ticked box** in `plan.md` is not evidence. To vouch for a task yourself, add a line `NNN: reason` to `.spectra/accepted-tasks` while no run is going on. An accepted task is never built or checked.
 - **A run** is COMPLETE only when every task is done and the final review approves the branch. Anything else ends with a non-zero exit.
 
 ## What SPECTRA Does to Your Repository
 
 - It starts only from a clean checkout. Commit, stash or ignore your changes first. Don't edit the project while it runs: if something changes during verification, the run stops and leaves everything in place.
-- It commits only to its run branch, `spectra/run-…`. `--resume` uses exactly the branch in the checkpoint. If git can't switch to it, nothing runs.
+- It commits only to its run branch, `spectra/run-…`. `--resume` uses exactly the branch in the checkpoint. If that is not a `spectra/run-…` branch, or git can't switch to it, nothing runs.
+- Commits, and your commit hooks, are made in a separate worktree, so they never touch files you are editing.
 - It never writes to your `CLAUDE.md`. Its own context is in `.spectra/context.md`. If an older version replaced your `CLAUDE.md`, restore yours from git.
 
 A verifier or final reviewer that gives no clear verdict, for example because a usage limit was reached, is asked once more. After that the run stops and the task stays open. Read the reason in `.spectra/signals/STUCK`, delete that file, and run the loop again.
@@ -742,7 +744,7 @@ v5.0 replaces the LLM-based coordinator (spectra-lead agent) with bash-native or
 - **No Agent Teams API** — no TeamCreate, TaskCreate, TaskUpdate, SendMessage overhead
 - **Prompts <500 bytes** — agents read context from disk (`.spectra/context.md`, plan.md, guardrails.md)
 - **Parallel via `&` + `wait`** — independent tasks build simultaneously, no coordination protocol
-- **One git worktree per builder** — each task reaches the run branch as its own commit, one at a time, and only stays if it passes. A failed attempt is kept as a patch in `.spectra/logs/`, and the retry starts from it. `--no-worktrees`, and repositories with submodules, build in the checkout one task at a time
+- **One git worktree per builder** — each task reaches the run branch as its own commit, one at a time, and only stays if it passes. A failed attempt is kept as a patch in `.spectra/logs/`, and the retry starts from it unless the task changed. `--no-worktrees` builds in the checkout one task at a time, without those guarantees. Repositories with submodules need it
 - **Deterministic resume** — JSON checkpoint file, no LLM reconstruction
 - **Oracle classifier** — 3-turn Haiku replaces lead agent judgment for failure typing
 

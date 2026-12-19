@@ -542,7 +542,11 @@ if [[ $(grep -cE '^- Verify:' <<< "$TASK_SECTION") -gt 1 ]]; then
     exit 1
 fi
 # The task's own line, read the way the loop reads it. Other mentions don't count.
-VERIFY_CMD=$(sed -nE 's/^- Verify:[[:space:]]*`(.+)`[[:space:]]*$/\1/p' <<< "$TASK_SECTION")
+VERIFY_CMD=$(sed -nE 's/^- Verify:[[:space:]]*`([^`]+)`[[:space:]]*$/\1/p' <<< "$TASK_SECTION")
+if [[ -z "$VERIFY_CMD" ]]; then
+    echo "Error: Task ${TASK_ID} has no usable '- Verify: \`command\`' line. Nothing may follow the closing backtick."
+    exit 1
+fi
 
 VERIFY_PASS=true
 FAIL_REASONS=""
@@ -566,26 +570,22 @@ done
 # ══════════════════════════════════════════
 echo "  [1/4] Task verify command..."
 
-if [[ -z "$VERIFY_CMD" ]]; then
-    echo "  ⚠  No verify command found for Task ${TASK_ID}. Skipping step 1."
-else
-    echo "        Command: ${VERIFY_CMD}"
-    set +e
-    # A fresh shell, so the command runs as written and not under this script's options
-    VERIFY_OUTPUT=$(bash -c "$VERIFY_CMD" 2>&1)
-    VERIFY_EXIT=$?
-    set -e
+echo "        Command: ${VERIFY_CMD}"
+set +e
+# A fresh shell, so the command runs as written and not under this script's options
+VERIFY_OUTPUT=$(bash -c "$VERIFY_CMD" 2>&1)
+VERIFY_EXIT=$?
+set -e
 
-    if [[ $VERIFY_EXIT -ne 0 ]]; then
-        VERIFY_PASS=false
-        FAIL_REASONS="${FAIL_REASONS}\n  - Step 1 FAIL: verify command exited ${VERIFY_EXIT}"
-        FAILURE_TYPE="test_failure"
-        add_failure_output "${VERIFY_CMD}" "${VERIFY_OUTPUT}"
-        echo "  ❌ Step 1: Verify command failed (exit ${VERIFY_EXIT})"
-        echo "     Output: $(echo "$VERIFY_OUTPUT" | tail -3)"
-    else
-        echo "  ✅ Step 1: Verify command passed"
-    fi
+if [[ $VERIFY_EXIT -ne 0 ]]; then
+    VERIFY_PASS=false
+    FAIL_REASONS="${FAIL_REASONS}\n  - Step 1 FAIL: verify command exited ${VERIFY_EXIT}"
+    FAILURE_TYPE="test_failure"
+    add_failure_output "${VERIFY_CMD}" "${VERIFY_OUTPUT}"
+    echo "  ❌ Step 1: Verify command failed (exit ${VERIFY_EXIT})"
+    echo "     Output: $(echo "$VERIFY_OUTPUT" | tail -3)"
+else
+    echo "  ✅ Step 1: Verify command passed"
 fi
 
 detect_project_languages

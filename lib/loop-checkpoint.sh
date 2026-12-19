@@ -10,7 +10,8 @@
 # Exports:
 #   write_checkpoint(), restore_checkpoint(),
 #   compute_plan_structure_checksum(), compute_review_checksum(),
-#   unverified_tasks(), verify_plan_checksum(),
+#   task_digest(), verified_commit(), record_verified(), forget_verified(),
+#   task_accepted(), recheck_completed(), verify_plan_checksum(),
 #   record_plan_review(), plan_review_state()
 
 write_checkpoint() {
@@ -53,7 +54,7 @@ write_checkpoint() {
     local stuck_json
     stuck_json="[$(IFS=', '; echo "${stuck_list[*]+"${stuck_list[*]}"}")]"
 
-    cat > "${CHECKPOINT_FILE}" <<EOF
+    cat > "${CHECKPOINT_FILE}.new" <<EOF
 {
   "version": "5.0",
   "completed": ${completed_json},
@@ -67,6 +68,7 @@ write_checkpoint() {
   "updated": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF
+    mv "${CHECKPOINT_FILE}.new" "${CHECKPOINT_FILE}"
 }
 
 restore_checkpoint() {
@@ -163,9 +165,9 @@ restore_checkpoint() {
         done < <(echo "$failure_block" | grep -oP '"[0-9]{3}"\s*:\s*"[^"]+"' || true)
     fi
 
-    # The user's own acceptances survive a resume; unverified_tasks checks them
+    # The user's own acceptances survive a resume
     for ((i=0; i<${#TASK_IDS[@]}; i++)); do
-        if grep -qE "^${TASK_IDS[$i]}:[[:space:]]*[^[:space:]]" "${SPECTRA_DIR}/accepted-tasks" 2>/dev/null; then
+        if task_accepted "${TASK_IDS[$i]}"; then
             TASK_STATUS[$i]="complete"
             structured_plan_set_status "${TASK_IDS[$i]}" "complete"
         fi
@@ -224,19 +226,93 @@ compute_review_checksum() {
     } | sha256sum | cut -d' ' -f1
 }
 
-# Tasks marked complete that neither this loop nor the user vouched for.
-#   Stdout: comma-separated task IDs
-unverified_tasks() {
-    local i id done_ids="" out=""
-    done_ids=$(tr -d '\n' < "${CHECKPOINT_FILE}" 2>/dev/null | grep -oP '"completed":\s*\[\K[^]]*' | grep -oE '[0-9]{3}' || true)
+# ── What was verified ──
+# signals/VERIFIED has one line per task: ID, digest of its definition, commit.
+# A task counts as done only while all three still hold.
+
+task_digest() {
+    sed -E 's/^- \[[ xX!]\] ([0-9]{3}:)/- [ ] \1/' "${SPECTRA_DIR}/plan.md" 2>/dev/null \
+        | awk -v id="$1" '/^## /{on = ($0 ~ "^## Task " id ":")} on' | sha256sum | cut -d' ' -f1
+}
+
+verified_commit() {
+    awk -v id="$1" '$1 == id {print $3}' "${SIGNALS_DIR}/VERIFIED" 2>/dev/null || true
+}
+
+_current_commit() {
+    git rev-parse -q --verify HEAD 2>/dev/null || echo none
+}
+
+forget_verified() {
+    local file="${SIGNALS_DIR}/VERIFIED"
+    [[ -f "$file" ]] || return 0
+    awk -v id="$1" '$1 != id' "$file" > "${file}.new" && mv "${file}.new" "$file"
+}
+
+record_verified() {
+    local file="${SIGNALS_DIR}/VERIFIED"
+    {
+        awk -v id="$1" '$1 != id' "$file" 2>/dev/null || true
+        echo "$1 $(task_digest "$1") $(_current_commit)"
+    } > "${file}.new"
+    mv "${file}.new" "$file"
+}
+
+# Did the user accept this task on a line "NNN: reason"?
+task_accepted() {
+    grep -qE "^$1:[[:space:]]*[^[:space:]]" "${SPECTRA_DIR}/accepted-tasks" 2>/dev/null
+}
+
+# recheck_completed — keep only the completed tasks that still hold.
+#   A task whose definition changed, whose commit is not on this branch, or
+#   whose checks fail on newer code goes back to pending.
+#   Returns 1 when a task is ticked that nobody vouched for.
+recheck_completed() {
+    local i id commit why head tip unknown="" passed=""
+    head=$(_current_commit)
+    tip=$(tail -1 "${SIGNALS_DIR}/VERIFIED" 2>/dev/null | cut -d' ' -f3)
     for ((i=0; i<${#TASK_IDS[@]}; i++)); do
         id="${TASK_IDS[$i]}"
+        commit=$(verified_commit "$id")
+        if [[ "${RESUME:-false}" == true ]] && [[ -n "$commit" ]] && [[ "${TASK_STATUS[$i]}" == pending ]]; then
+            TASK_STATUS[$i]="complete"  # recorded just before the run was killed
+            structured_plan_set_status "$id" "complete"
+        fi
         [[ "${TASK_STATUS[$i]}" == complete ]] || continue
-        grep -qx "$id" <<< "$done_ids" && continue
-        grep -qE "^${id}:[[:space:]]*[^[:space:]]" "${SPECTRA_DIR}/accepted-tasks" 2>/dev/null && continue
-        out="${out:+${out}, }${id}"
+        ! task_accepted "$id" || continue
+        if [[ -z "$commit" ]]; then
+            unknown="${unknown:+${unknown}, }${id}"
+            continue
+        fi
+        why=""
+        if [[ "$(awk -v id="$id" '$1 == id {print $2}' "${SIGNALS_DIR}/VERIFIED")" != "$(task_digest "$id")" ]]; then
+            why="its definition changed"
+        elif [[ "$commit" != "$head" ]] && ! git merge-base --is-ancestor "$commit" HEAD 2>/dev/null; then
+            why="its commit is not on this branch"
+        elif [[ "$tip" != "$head" ]]; then
+            echo "  The code changed since Task ${id} was verified. Running its checks again..."
+            if run_task_checks "$id"; then
+                passed+=" $id"
+            else
+                why="its checks fail on the current code"
+            fi
+        fi
+        [[ -n "$why" ]] || continue
+        echo "  Task ${id} will be built again: ${why}."
+        forget_verified "$id"
+        TASK_STATUS[$i]="pending"
+        structured_plan_set_status "$id" "pending"
     done
-    echo "$out"
+    # Recorded together, so a run killed halfway checks all of them again
+    for id in $passed; do
+        record_verified "$id"
+    done
+    [[ -n "$unknown" ]] || return 0
+    echo ""
+    echo "  Not started: the plan marks these tasks as done, but the loop has no record of verifying them: ${unknown}"
+    echo "  Change [x] back to [ ] to have them built, or accept them yourself with a line"
+    echo "  'NNN: reason' in ${SPECTRA_DIR}/accepted-tasks."
+    return 1
 }
 
 verify_plan_checksum() {
@@ -259,8 +335,9 @@ verify_plan_checksum() {
 }
 
 # Remember which plan the review in plan-review.md was about.
+#   Args: checksum taken before the review started
 record_plan_review() {
-    write_signal "PLAN_REVIEW_CHECKSUM" "$(compute_review_checksum)"
+    write_signal "PLAN_REVIEW_CHECKSUM" "$1"
 }
 
 # What the stored review says about the plan on disk:

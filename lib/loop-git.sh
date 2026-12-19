@@ -90,6 +90,11 @@ setup_branch() {
     if [[ -f "${CHECKPOINT_FILE:-}" ]]; then
         BRANCH_NAME=$(grep -oP '"branch":\s*"\K[^"]*' "${CHECKPOINT_FILE}" 2>/dev/null || true)
     fi
+    if [[ -n "$BRANCH_NAME" ]] && [[ "$BRANCH_NAME" != spectra/run-* ]]; then
+        echo "  Not started: the checkpoint names ${BRANCH_NAME}, which is not a run branch (spectra/run-...)."
+        echo "  Use --fresh to start a new one."
+        return 1
+    fi
     if [[ -n "$BRANCH_NAME" ]] && ! git show-ref --verify -q "refs/heads/${BRANCH_NAME}"; then
         if [[ "$RESUME" == true ]]; then
             echo "  Not started: the checkpoint's branch ${BRANCH_NAME} no longer exists."
