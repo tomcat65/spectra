@@ -39,6 +39,7 @@ source "${SPECTRA_HOME}/lib/loop-git.sh"
 source "${SPECTRA_HOME}/lib/loop-structured.sh"
 source "${SPECTRA_HOME}/lib/loop-checkpoint.sh"
 source "${SPECTRA_HOME}/lib/loop-context.sh"
+source "${SPECTRA_HOME}/lib/loop-worktree.sh"
 source "${SPECTRA_HOME}/lib/loop-build.sh"
 source "${SPECTRA_HOME}/lib/loop-verdict.sh"
 source "${SPECTRA_HOME}/lib/loop-verify.sh"
@@ -67,6 +68,9 @@ COST_CEILING=""
 RISK_FIRST=false
 MAX_BATCH_SIZE=4
 MAX_TASKS=50
+# RATIONALE: USE_WORKTREES is read by the loop-worktree and loop-build modules
+# shellcheck disable=SC2034
+USE_WORKTREES=true
 # RATIONALE: BUILDER_TIMEOUT is read by parallel_build() in loop-build module
 # shellcheck disable=SC2034
 BUILDER_TIMEOUT=900  # seconds per builder invocation (default 15 min)
@@ -107,6 +111,10 @@ while [[ $# -gt 0 ]]; do
         --risk-first)    RISK_FIRST=true; shift ;;
         --cost-ceiling)  COST_CEILING="$2"; shift 2 ;;
         --max-batch)     MAX_BATCH_SIZE="$2"; shift 2 ;;
+        --no-worktrees)
+            # RATIONALE: USE_WORKTREES is read by the loop-worktree and loop-build modules
+            # shellcheck disable=SC2034
+            USE_WORKTREES=false; shift ;;
         --builder-timeout)
             # RATIONALE: BUILDER_TIMEOUT is read by parallel_build() in loop-build module
             # shellcheck disable=SC2034
@@ -126,6 +134,7 @@ Options:
   --risk-first      Execute high-risk tasks first (default on for Level 2+)
   --cost-ceiling N  Override legacy informational USD metadata (not enforced)
   --max-batch N     Max parallel builders per batch (default: 4, Level 0-2 forces 1)
+  --no-worktrees    Let parallel builders share one checkout (old behavior)
   --builder-timeout N  Seconds before killing a hung builder (default: 600)
   -h, --help        Show this help
 
@@ -931,6 +940,9 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
     fi
 
     read -ra BATCH <<< "$BATCH_STR"
+    if [[ ${#BATCH[@]} -gt 1 ]] && [[ "$DRY_RUN" == false ]] && ! worktree_batch_ready; then
+        BATCH=("${BATCH[0]}")
+    fi
     local_batch_size=${#BATCH[@]}
 
     # Verify plan.md hasn't been tampered with before executing batch
@@ -1067,14 +1079,22 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
 
         echo "    Verifying Task ${task_id} (${verify_depth})..."
         VERIFY_START=$(date +%s)
-        set +e
-        "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-verifier -p --permission-mode bypassPermissions \
-            --fallback-model sonnet \
-            --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
-            "$(verify_prompt "$idx" "$verify_depth")" \
-            2>&1 | tee "${LOGS_DIR}/task-${task_id}-verify.log" "${LOGS_DIR}/task-${task_id}-verify.md"
-        VERIFY_EXIT=${PIPESTATUS[0]}
-        set -e
+        if [[ -f "${SIGNALS_DIR}/INTEGRATION_FAIL_${task_id}" ]]; then
+            # The builder's work never reached this branch; there is nothing to verify
+            worktree_failure_report "$task_id" \
+                | tee "${LOGS_DIR}/task-${task_id}-verify.log" "${LOGS_DIR}/task-${task_id}-verify.md"
+            rm -f "${SIGNALS_DIR}/INTEGRATION_FAIL_${task_id}"
+            VERIFY_EXIT=1
+        else
+            set +e
+            "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-verifier -p --permission-mode bypassPermissions \
+                --fallback-model sonnet \
+                --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
+                "$(verify_prompt "$idx" "$verify_depth")" \
+                2>&1 | tee "${LOGS_DIR}/task-${task_id}-verify.log" "${LOGS_DIR}/task-${task_id}-verify.md"
+            VERIFY_EXIT=${PIPESTATUS[0]}
+            set -e
+        fi
         VERIFY_ELAPSED=$(( $(date +%s) - VERIFY_START ))
 
         # ── Step D: Parse verification result ──

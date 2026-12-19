@@ -167,6 +167,8 @@ run_script_suite "runtime-probe" "test-runtime-probe.sh"
 run_script_suite "ci-parity" "test-ci-parity.sh"
 run_script_suite "doctor" "test-doctor.sh"
 run_script_suite "subscription-routing" "test-subscription-routing.sh"
+run_script_suite "bmad-v7" "test-bmad-v7.sh"
+run_script_suite "worktrees" "test-worktrees.sh"
 
 # ══════════════════════════════════════════
 # Summary

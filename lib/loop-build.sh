@@ -7,6 +7,8 @@
 #     preflight_prompt(): (none)
 #     parallel_build():   TASK_IDS[], RETRY_COUNTS[], LOGS_DIR, SIGNALS_DIR,
 #                         DRY_RUN, BUILDER_TIMEOUT
+#   Functions optional: worktree_*() from loop-worktree.sh. Without them, or
+#                       for a single task, builders use the project checkout.
 #
 # Exports:
 #   build_prompt(), preflight_prompt(), parallel_build()
@@ -59,11 +61,20 @@ parallel_build() {
     local batch=("$@")
     local -a pids=()
     local -a batch_task_ids=()
+    local -a batch_titles=()
+    local failed=false
+
+    # More than one builder at once: give each its own worktree.
+    local isolate=false
+    if [[ ${#batch[@]} -gt 1 ]] && [[ "${USE_WORKTREES:-true}" == true ]] \
+        && declare -f worktree_create >/dev/null 2>&1 \
+        && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        isolate=true
+    fi
 
     for idx in "${batch[@]}"; do
         local task_id="${TASK_IDS[$idx]}"
         local iteration="${RETRY_COUNTS[$idx]:-1}"
-        batch_task_ids+=("$task_id")
 
         # Calculate diminishing budget
         local budget=50
@@ -90,7 +101,21 @@ parallel_build() {
             continue
         fi
 
-        timeout "${BUILDER_TIMEOUT}" \
+        local workdir="."
+        if [[ "$isolate" == true ]]; then
+            if ! worktree_create "$task_id"; then
+                echo "  Task ${task_id}: could not create a worktree, builder not started"
+                echo "No worktree could be created for the builder." > "${SIGNALS_DIR}/INTEGRATION_FAIL_${task_id}"
+                failed=true
+                continue
+            fi
+            workdir=$(worktree_workdir "$task_id")
+        fi
+        batch_task_ids+=("$task_id")
+        batch_titles+=("${TASK_TITLES[$idx]}")
+
+        # env -C changes directory for the builder only; the log path stays here.
+        timeout "${BUILDER_TIMEOUT}" env -C "$workdir" \
             "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-builder -p --permission-mode bypassPermissions \
             --fallback-model sonnet \
             "${prompt_text}" > "${LOGS_DIR}/task-${task_id}-build.log" 2>&1 &
@@ -102,7 +127,6 @@ parallel_build() {
     fi
 
     # Wait for all builders and track exit statuses
-    local failed=false
     local -a builder_exits=()
     for i in "${!pids[@]}"; do
         local _bx=0
@@ -114,7 +138,8 @@ parallel_build() {
             # before declaring failure. The work is done, just didn't finish in time.
             # Only runs on spectra/run-* branches (not during tests or on main).
             # Only stages tracked modified files (git add -u, not -A).
-            if git rev-parse --is-inside-work-tree &>/dev/null; then
+            # A builder in its own worktree is merged below instead.
+            if [[ "$isolate" == false ]] && git rev-parse --is-inside-work-tree &>/dev/null; then
                 local _current_branch
                 _current_branch=$(git branch --show-current 2>/dev/null || echo "")
                 if [[ "$_current_branch" == spectra/run-* ]]; then
@@ -135,6 +160,13 @@ parallel_build() {
             failed=true
         fi
     done
+
+    # Merge only once every builder has exited, so no worktree sees a moving branch
+    if [[ "$isolate" == true ]]; then
+        for i in "${!batch_task_ids[@]}"; do
+            worktree_integrate "${batch_task_ids[$i]}" "${batch_titles[$i]}" "${builder_exits[$i]}" || failed=true
+        done
+    fi
 
     # Check for STUCK signal from any builder
     if [[ -f "${SIGNALS_DIR}/STUCK" ]]; then

@@ -10,6 +10,7 @@ loop-structured
 loop-verdict
 loop-checkpoint
 loop-context
+loop-worktree
 loop-build
 loop-verify
 loop-lessons

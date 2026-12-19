@@ -50,12 +50,13 @@ Options:
 
 Modes:
   Default:      Reads .spectra/stories/*.md
-  --from-bmad:  Reads bmad/ or .bmad/ (PRD, architecture, stories)
+  --from-bmad:  Reads bmad/, .bmad/ or a BMad V7 ticket tree
 
 BMAD artifact discovery (checked in order):
   1. --bmad-dir PATH (explicit)
   2. bmad/ directory
   3. .bmad/ directory
+  4. BMad V7 output folder (_bmad-output/, or as set in _bmad/config.toml)
 EOF
             exit 0
             ;;
@@ -146,6 +147,10 @@ PLAN_SOURCE=".spectra/stories/"
 BMAD_WARNINGS=()
 PRD_FILE=""
 ARCH_FILE=""
+BMAD_V7="${SPECTRA_HOME}/scripts/spectra-bmad-v7.py"
+BMAD_IS_V7=false
+V7_CONTEXT_FILES=""
+V7_ORDER=""
 
 if [[ "${FROM_BMAD}" == true ]]; then
     # Auto-discover BMAD directory if not explicit
@@ -154,8 +159,10 @@ if [[ "${FROM_BMAD}" == true ]]; then
             BMAD_DIR="bmad"
         elif [[ -d ".bmad" ]]; then
             BMAD_DIR=".bmad"
+        elif BMAD_DIR=$(python3 "${BMAD_V7}" locate); then
+            :
         else
-            echo "Error: --from-bmad specified but no bmad/ or .bmad/ directory found."
+            echo "Error: --from-bmad specified but no bmad/, .bmad/ or _bmad-output/ directory found."
             echo "  Use --bmad-dir PATH to specify the BMAD artifact location."
             exit 1
         fi
@@ -166,6 +173,34 @@ if [[ "${FROM_BMAD}" == true ]]; then
 
     PLAN_SOURCE="BMAD (${BMAD_DIR}/)"
 
+    # A BMad V7 ticket tree is read by the helper; exit 3 means an older layout
+    V7_RC=0
+    V7_RECORDS=$(python3 "${BMAD_V7}" collect "${BMAD_DIR}") || V7_RC=$?
+    if [[ ${V7_RC} -eq 0 ]]; then
+        BMAD_IS_V7=true
+    elif [[ ${V7_RC} -ne 3 ]]; then
+        exit 1
+    fi
+fi
+
+if [[ "${BMAD_IS_V7}" == true ]]; then
+    while IFS=$'\t' read -r kind value; do
+        case "${kind}" in
+            STORY)
+                STORY_COUNT=$((STORY_COUNT + 1))
+                STORY_FILES="${STORY_FILES}
+- ${value}" ;;
+            CONTEXT|PRD|ARCH|UX)
+                echo "  ${kind}: ${value}"
+                V7_CONTEXT_FILES="${V7_CONTEXT_FILES}
+- ${value}" ;;
+            ORDER)
+                V7_ORDER="${V7_ORDER}
+- ${value}" ;;
+            WARN) BMAD_WARNINGS+=("${value}") ;;
+        esac
+    done <<< "${V7_RECORDS}"
+elif [[ "${FROM_BMAD}" == true ]]; then
     # Collect PRD (file path only — agent reads content from disk)
     PRD_FILE=$(find "${BMAD_DIR}" -maxdepth 2 -iname "*prd*" -name "*.md" 2>/dev/null | head -1 || true)
     if [[ -n "${PRD_FILE}" ]]; then
@@ -347,6 +382,12 @@ You are generating a plan from BMAD artifacts. Additional rules:
 6. Preserve BMAD story IDs in task titles where possible (e.g., 'US-1: ...' becomes 'Task 001: US-1 — ...').
 7. Default Scope to '${SCOPE_DEFAULT}' unless the task clearly targets a different scope."
 fi
+if [[ "${BMAD_IS_V7}" == true ]]; then
+    BMAD_INSTRUCTIONS="${BMAD_INSTRUCTIONS}
+8. These are BMad V7 tickets. Acceptance criteria are the EARS Requirements and the Verification table in each story, or Given/When/Then in older ones. Carry requirement IDs (REQ-*, CAP-*) into the AC lines.
+9. Invariants and constraints (INV-*, RULE-*) in the story and its epic or initiative are hard rules. Add each one that applies to a task to that task's AC, with its ID.
+10. Plan only the tickets listed here, in this build order, and keep every dependency:${V7_ORDER}"
+fi
 
 # ══════════════════════════════════════════
 # BUILD PLANNER PROMPT (file-path approach — BUG #2 fix)
@@ -360,6 +401,7 @@ READ_FILES="${STORY_FILES}"
 - ${PRD_FILE}"
 [[ -n "${ARCH_FILE}" ]] && READ_FILES="${READ_FILES}
 - ${ARCH_FILE}"
+READ_FILES="${READ_FILES}${V7_CONTEXT_FILES}"
 [[ -f .spectra/constitution.md ]] && READ_FILES="${READ_FILES}
 - .spectra/constitution.md"
 [[ -f .spectra/assessment.yaml ]] && READ_FILES="${READ_FILES}

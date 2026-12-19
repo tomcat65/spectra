@@ -9,7 +9,7 @@ set -euo pipefail
 #
 # Three-tier BMAD detection:
 #   1. BMAD CLI (command -v bmad)
-#   2. BMAD artifacts directory (bmad/ or .bmad/)
+#   2. BMAD artifacts directory (bmad/, .bmad/, or a V7 _bmad/ or _bmad-output/)
 #   3. Interactive fallback (5-7 prompts)
 
 SPECTRA_DIR=".spectra"
@@ -42,7 +42,7 @@ Options:
 
 BMAD Detection (checked in order):
   1. BMAD CLI: command -v bmad
-  2. BMAD directory: bmad/ or .bmad/ in project root
+  2. BMAD directory: bmad/, .bmad/, _bmad/ or _bmad-output/ in project root
   3. Interactive fallback: 7 prompts with sensible defaults
 EOF
             exit 0 ;;
@@ -84,11 +84,11 @@ if command -v bmad &>/dev/null; then
     BMAD_EXTRA_SOURCE="  bmad_version: \"${BMAD_VERSION}\""
     echo "  BMAD CLI detected (v${BMAD_VERSION}). Full parsing requires Phase D."
 # Tier 2: BMAD artifacts directory
-elif [[ -d "bmad" ]] || [[ -d ".bmad" ]]; then
+elif [[ -d "bmad" ]] || [[ -d ".bmad" ]] || [[ -d "_bmad-output" ]] || [[ -d "_bmad" ]]; then
     SOURCE_MODE="bmad-detected"
     SOURCE_PRODUCER="interactive-fallback"
     BMAD_CONFIDENCE="0.7"
-    BMAD_PATH=$(cd "bmad" 2>/dev/null || cd ".bmad" 2>/dev/null; pwd)
+    BMAD_PATH=$(cd "bmad" 2>/dev/null || cd ".bmad" 2>/dev/null || cd "_bmad-output" 2>/dev/null || cd "_bmad" 2>/dev/null; pwd)
     BMAD_EXTRA_SOURCE="  bmad_path: \"${BMAD_PATH}\""
     echo "  BMAD directory detected (${BMAD_PATH}). Full parsing requires Phase D."
 fi
