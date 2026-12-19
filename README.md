@@ -85,6 +85,7 @@ safety warnings, including subscription auth and ambient model API keys. Add
     loop-structured.sh              #   Typed helper bridge for plan/status/metrics
     loop-checkpoint.sh              #   Checkpoint save/restore and plan checksum
     loop-build.sh                   #   Build prompts and parallel build orchestration
+    loop-worktree.sh                #   One git worktree per parallel builder, merged task by task
     loop-verify.sh                  #   Verify prompts and oracle failure classifier
     loop-lessons.sh                 #   Continuous learning system (Phase 9+10)
     loop-stuck-recovery.sh          #   Party Mode STUCK recovery (classify, attempt, escalate)
@@ -101,7 +102,8 @@ safety warnings, including subscription auth and ambient model API keys. Add
     spectra-ci-lint.sh              #   Canonical local/GitHub lint implementation
     spectra-quality-gate.sh         #   Language-aware lint/format pre-checks (5 languages)
     spectra-structured.py           #   Typed parser/status/metrics helper (Python)
-  tests/                            # Test suites (698 tests across 39 suite buckets)
+    spectra-bmad-v7.py              #   Finds and orders BMad V7 tickets for spectra-plan (Python)
+  tests/                            # Test suites (742 tests across 41 suite buckets)
     run-tests.sh                    #   Test runner (aggregates all suites)
     test-plan-validate.sh           #   Plan schema validation (11 tests)
     test-assess.sh                  #   Assessment + BMAD/plan bridge fixtures (26 tests)
@@ -141,6 +143,8 @@ safety warnings, including subscription auth and ambient model API keys. Add
     test-ci-parity.sh               #   Shared lint implementation + negative paths (13 tests)
     test-doctor.sh                  #   Environment/safety report contracts (15 tests)
     test-subscription-routing.sh    #   Subscription billing boundary + negative paths (12 tests)
+    test-bmad-v7.sh                 #   BMad V7 ticket import (20 tests)
+    test-worktrees.sh               #   Parallel builders in separate worktrees (24 tests)
   .github/workflows/
     spectra-ci.yml                  #   CI pipeline (Lint, Tests, Wiring jobs)
   templates/                        # Project scaffolding templates
@@ -232,7 +236,7 @@ Before writing code, SPECTRA figures out how complex your project is and what ve
 `spectra-assess` tries to detect if you're using [BMAD](https://github.com/bmad-code-org/BMAD-METHOD) for planning:
 
 1. **BMAD CLI installed** (`bmad` command available) — records version, sets `source.mode: bmad-detected`
-2. **BMAD directory found** (`bmad/` or `.bmad/`) — records path, sets `source.mode: bmad-detected`
+2. **BMAD directory found** (`_bmad-output/`, `_bmad/`, `bmad/` or `.bmad/`) — records path, sets `source.mode: bmad-detected`
 3. **Neither found** — falls back to interactive prompts (or `--non-interactive` defaults)
 
 In all cases, assessment uses the same deterministic decision tree to map inputs to Level + tuning.
@@ -291,10 +295,13 @@ If you already have BMAD planning artifacts (PRD, architecture doc, user stories
 The bridge looks for your BMAD artifacts in this order:
 
 1. `--bmad-dir PATH` (explicit override)
-2. `bmad/` directory in your project root
-3. `.bmad/` directory in your project root
+2. BMad V7 output: `_bmad-output/`, or the `output_folder` set in `_bmad/config.toml` and its `_bmad/custom/` overrides
+3. `bmad/` directory in your project root
+4. `.bmad/` directory in your project root
 
-Inside that directory, it looks for:
+For BMad V7 it reads the ticket tree: open, refined `story-*.md` files in `tickets.toml` order, with their `after` dependencies, epic, PRD and architecture. Finished, blocked and unrefined stories are left out, and skipped open ones are reported. If several efforts are open, set `active_initiative` in the BMad config or pass `--bmad-dir _bmad-output/<effort>`.
+
+For older layouts, it looks inside that directory for:
 - `*prd*.md` — Product requirements (acceptance criteria, risk factors)
 - `*arch*.md` — Architecture (component structure, file ownership hints)
 - `stories/*.md` — Individual user stories (task decomposition)
@@ -711,6 +718,7 @@ v5.0 replaces the LLM-based coordinator (spectra-lead agent) with bash-native or
 - **No Agent Teams API** — no TeamCreate, TaskCreate, TaskUpdate, SendMessage overhead
 - **Prompts <500 bytes** — agents read context from disk (CLAUDE.md, plan.md, guardrails.md)
 - **Parallel via `&` + `wait`** — independent tasks build simultaneously, no coordination protocol
+- **One git worktree per parallel builder** — each task is merged back as its own commit. If two tasks change the same lines, the later one fails, its patch is saved in `.spectra/logs/`, and it is rebuilt. With uncommitted changes in the checkout, tasks build one at a time. `--no-worktrees` restores the shared checkout
 - **Deterministic resume** — JSON checkpoint file, no LLM reconstruction
 - **Oracle classifier** — 3-turn Haiku replaces lead agent judgment for failure typing
 
@@ -852,7 +860,7 @@ SPECTRA includes a GitHub Actions CI pipeline (`.github/workflows/spectra-ci.yml
 | Job | What It Checks |
 |-----|---------------|
 | **Lint** | Canonical `scripts/spectra-ci-lint.sh`: syntax, manifest-backed module anti-drift (14 modules), ShellCheck errors/ratchet, suppression rationales, actionlint |
-| **Tests** | Full test suite via `tests/run-tests.sh` (698 tests across 39 suite buckets) |
+| **Tests** | Full test suite via `tests/run-tests.sh` (742 tests across 41 suite buckets) |
 | **Wiring** | Anti-bypass guard (`SPECTRA_SKIP_WIRING` blocked in CI), wiring verification against pass/fail fixtures |
 
 The **ShellCheck ratchet** enforces a per-file, per-rule warning baseline (`shellcheck-baseline.json`). New warnings must be fixed before merge — the baseline can only decrease, never increase. Run `bin/spectra-shellcheck-ratchet.sh --update-baseline` locally to regenerate after fixing warnings.
