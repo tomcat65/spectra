@@ -125,7 +125,7 @@ check "builders ran in two different directories" test "$(cut -d' ' -f2 "$STUB_L
 refute "no builder ran in the project checkout" grep -qE " ${P}\$" "$STUB_LOG"
 check "task 001's commit has only its file" test "$(commit_files 001)" = "file-001.txt "
 check "task 002's commit has only its file" test "$(commit_files 002)" = "file-002.txt "
-check "linked dependencies were visible to both" test "$(cat "${STUB_LOG}.deps" 2>/dev/null | wc -l)" -eq 2
+check "dependencies were available to both" test "$(cat "${STUB_LOG}.deps" 2>/dev/null | wc -l)" -eq 2
 check "build reports came back" test -f "${P}/.spectra/logs/task-002-build.md"
 check "both tasks completed" test "$(completed)" -eq 2
 check "no worktrees left behind" test -z "$(leftovers)"

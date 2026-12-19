@@ -29,7 +29,7 @@ changed_files() {
     while IFS= read -r path; do
         spec+=(":(top,exclude,literal)${path}")
     done < <(state_paths)
-    git status --porcelain "$@" -- "${spec[@]}"
+    git status --porcelain --untracked-files=normal "$@" -- "${spec[@]}"
     git diff --cached --name-only -- "$(state_paths | head -1 | sed 's/^/:(top,literal)/')"
 }
 

@@ -227,12 +227,13 @@ compute_review_checksum() {
 }
 
 # ── What was verified ──
-# signals/VERIFIED has one line per task: ID, digest of its definition, commit.
-# A task counts as done only while all three still hold.
+# signals/VERIFIED has one line per task: ID, digest of its definition, commit,
+# fingerprint of the local inputs. A task counts as done only while all hold.
 
-task_digest() {
-    sed -E 's/^- \[[ xX!]\] ([0-9]{3}:)/- [ ] \1/' "${SPECTRA_DIR}/plan.md" 2>/dev/null \
-        | awk -v id="$1" '/^## /{on = ($0 ~ "^## Task " id ":")} on' | sha256sum | cut -d' ' -f1
+# A task is everything up to the next task header, as in spectra-verify.sh.
+task_digest() { # task id, plan file
+    sed -E 's/^- \[[ xX!]\] ([0-9]{3}:)/- [ ] \1/' "${2:-${SPECTRA_DIR}/plan.md}" 2>/dev/null \
+        | awk -v id="$1" '/^## Task [0-9][0-9][0-9]:/{on = ($0 ~ "^## Task " id ":")} on' | sha256sum | cut -d' ' -f1
 }
 
 verified_commit() {
@@ -249,12 +250,13 @@ forget_verified() {
     awk -v id="$1" '$1 != id' "$file" > "${file}.new" && mv "${file}.new" "$file"
 }
 
-record_verified() {
-    local file="${SIGNALS_DIR}/VERIFIED"
+record_verified() { # task id, digest of the definition that was checked
+    local file="${SIGNALS_DIR}/VERIFIED" inputs
+    inputs=$(inputs_current) || return 1
     {
         awk -v id="$1" '$1 != id' "$file" 2>/dev/null || true
-        echo "$1 $(task_digest "$1") $(_current_commit)"
-    } > "${file}.new"
+        echo "$1 $2 $(_current_commit) ${inputs}"
+    } > "${file}.new" || return 1
     mv "${file}.new" "$file"
 }
 
@@ -265,15 +267,24 @@ task_accepted() {
 
 # recheck_completed — keep only the completed tasks that still hold.
 #   A task whose definition changed, whose commit is not on this branch, or
-#   whose checks fail on newer code goes back to pending.
+#   whose checks fail on the code and local inputs as they are now goes back to
+#   pending. The test suite runs only if no task passed it on this code yet.
+#   Pass "final" at the end of a run, when the last task has just passed.
 #   Returns 1 when a task is ticked that nobody vouched for.
 recheck_completed() {
-    local i id commit why head tip unknown="" passed=""
+    local mode="${1:-}" i id digest commit made_with inputs why head last unknown="" suite=""
+    local -a passed=()
     head=$(_current_commit)
-    tip=$(tail -1 "${SIGNALS_DIR}/VERIFIED" 2>/dev/null | cut -d' ' -f3)
+    inputs=$(inputs_current) || return 1
+    last=$(tail -1 "${SIGNALS_DIR}/VERIFIED" 2>/dev/null | cut -d' ' -f1)
+    if [[ "$mode$head" == finalnone ]] \
+        || { [[ "$head" != none ]] && awk -v c="$head" -v f="$inputs" '$3 == c && $4 == f {ok = 1} END {exit !ok}' "${SIGNALS_DIR}/VERIFIED" 2>/dev/null; }; then
+        suite="--no-regression"
+    fi
     for ((i=0; i<${#TASK_IDS[@]}; i++)); do
         id="${TASK_IDS[$i]}"
-        commit=$(verified_commit "$id")
+        digest="" commit="" made_with=""
+        read -r _ digest commit made_with < <(grep "^${id} " "${SIGNALS_DIR}/VERIFIED" 2>/dev/null) || true
         if [[ "${RESUME:-false}" == true ]] && [[ -n "$commit" ]] && [[ "${TASK_STATUS[$i]}" == pending ]]; then
             TASK_STATUS[$i]="complete"  # recorded just before the run was killed
             structured_plan_set_status "$id" "complete"
@@ -285,27 +296,35 @@ recheck_completed() {
             continue
         fi
         why=""
-        if [[ "$(awk -v id="$id" '$1 == id {print $2}' "${SIGNALS_DIR}/VERIFIED")" != "$(task_digest "$id")" ]]; then
+        if [[ "$digest" != "$(task_digest "$id")" ]]; then
             why="its definition changed"
         elif [[ "$commit" != "$head" ]] && ! git merge-base --is-ancestor "$commit" HEAD 2>/dev/null; then
             why="its commit is not on this branch"
-        elif [[ "$tip" != "$head" ]]; then
-            echo "  The code changed since Task ${id} was verified. Running its checks again..."
-            if run_task_checks "$id"; then
-                passed+=" $id"
-            else
+        elif [[ "$mode$head" == finalnone ]] && [[ "$id" == "$last" ]]; then
+            continue
+        # Outside git nothing shows whether the code changed
+        elif [[ "$commit" != "$head" ]] || [[ "$made_with" != "$inputs" ]] || [[ "$head" == none ]]; then
+            echo "  The code or local dependencies may have changed since Task ${id} was verified. Running its checks again..."
+            # RATIONALE: $suite is one option or nothing
+            # shellcheck disable=SC2086
+            if ! run_task_checks "$id" $suite; then
                 why="its checks fail on the current code"
+            elif [[ "$CHECKED_DIGEST" != "$digest" ]]; then
+                why="its definition changed"
+            else
+                passed+=("$id $digest")
+                suite="--no-regression"
             fi
         fi
         [[ -n "$why" ]] || continue
-        echo "  Task ${id} will be built again: ${why}."
-        forget_verified "$id"
+        echo "  Task ${id} must be built again: ${why}."
+        forget_verified "$id" || return 1
         TASK_STATUS[$i]="pending"
         structured_plan_set_status "$id" "pending"
     done
     # Recorded together, so a run killed halfway checks all of them again
-    for id in $passed; do
-        record_verified "$id"
+    for id in ${passed[@]+"${passed[@]}"}; do
+        record_verified "${id% *}" "${id#* }" || return 1
     done
     [[ -n "$unknown" ]] || return 0
     echo ""

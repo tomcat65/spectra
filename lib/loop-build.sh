@@ -116,6 +116,7 @@ parallel_build() {
 
         rm -f "${SIGNALS_DIR}/ATTEMPT_FAILED_${task_id}" "${SIGNALS_DIR}/TIMEOUT_${task_id}"
         local workdir="."
+        local -a WORKTREE_ENV=("PATH=${PATH}")
         if [[ "$isolate" == true ]]; then
             local reuse=""
             if [[ "$iteration" -gt 1 ]] || [[ "${RESUME:-false}" == true ]]; then
@@ -128,12 +129,13 @@ parallel_build() {
                 continue
             fi
             workdir=$(worktree_workdir "$task_id")
+            worktree_env "${workdir%/}"
         fi
         batch_task_ids+=("$task_id")
         batch_titles+=("${TASK_TITLES[$idx]}")
 
         # env -C changes directory for the builder only; the log path stays here.
-        timeout "${BUILDER_TIMEOUT}" env -C "$workdir" \
+        timeout "${BUILDER_TIMEOUT}" env -C "$workdir" "${WORKTREE_ENV[@]}" \
             "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-builder -p --permission-mode bypassPermissions \
             --fallback-model sonnet \
             "${prompt_text}" > "${LOGS_DIR}/task-${task_id}-build.log" 2>&1 &

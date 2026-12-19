@@ -171,6 +171,8 @@ run_script_suite "bmad-v7" "test-bmad-v7.sh"
 run_script_suite "worktrees" "test-worktrees.sh"
 run_script_suite "run-gates" "test-run-gates.sh"
 run_script_suite "run-safety" "test-run-safety.sh"
+run_script_suite "run-records" "test-run-records.sh"
+run_script_suite "run-isolation" "test-run-isolation.sh"
 
 # ══════════════════════════════════════════
 # Summary

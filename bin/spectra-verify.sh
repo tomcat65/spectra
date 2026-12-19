@@ -21,6 +21,7 @@ PLAN_VALIDATOR="${SPECTRA_HOME}/bin/spectra-plan-validate.sh"
 
 USE_SLACK=false
 USE_WIRING_PROOF=true
+USE_REGRESSION=true
 FULL_SWEEP=false
 TASK_OVERRIDE=""
 
@@ -30,6 +31,7 @@ while [[ $# -gt 0 ]]; do
         --task)            TASK_OVERRIDE="$2"; shift 2 ;;
         --slack)           USE_SLACK=true; shift ;;
         --no-wiring-proof) USE_WIRING_PROOF=false; shift ;;
+        --no-regression)   USE_REGRESSION=false; shift ;;
         --full-sweep)      FULL_SWEEP=true; shift ;;
         -h|--help)
             cat <<EOF
@@ -41,6 +43,7 @@ Options:
   --task N             Verify specific task number
   --slack              Send Slack notification on PASS/FAIL
   --no-wiring-proof    Skip wiring proof checks (not recommended)
+  --no-regression      Skip the test suite, when it already passed on this code
   --full-sweep         Full 4-step audit + cross-task wiring proof
   -h, --help           Show this help
 
@@ -602,6 +605,7 @@ echo "  [2/4] Full regression suite..."
 
 REGRESSION_RUNS=0
 for lang in "${DETECTED_LANGS[@]}"; do
+    [[ "$USE_REGRESSION" == true ]] || break
     REGRESSION_CMD=""
     if load_language_profile "${lang}"; then
         echo "  → ${lang}: profile loaded"
@@ -643,7 +647,9 @@ for lang in "${DETECTED_LANGS[@]}"; do
     fi
 done
 
-if [[ ${REGRESSION_RUNS} -eq 0 ]]; then
+if [[ "$USE_REGRESSION" != true ]]; then
+    echo "  Step 2: Skipped (--no-regression)"
+elif [[ ${REGRESSION_RUNS} -eq 0 ]]; then
     echo "  ⚠  Step 2: No test framework detected. Skipping."
 fi
 

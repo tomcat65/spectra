@@ -947,7 +947,11 @@ if [[ "$DRY_RUN" == false ]]; then
     worktree_usable || WORKTREE_EXIT=$?
     case $WORKTREE_EXIT in
         0) ISOLATE_BUILDS=true
-           RUN_TIP=$(git rev-parse HEAD) ;;
+           RUN_TIP=$(git rev-parse HEAD)
+           if ! inputs_prepare; then
+               echo "  Not started: the project's dependencies could not be copied for the builders."
+               exit 1
+           fi ;;
         2) exit 1 ;;
         *) ! git rev-parse --is-inside-work-tree >/dev/null 2>&1 || MAX_BATCH_SIZE=1 ;;
     esac
@@ -1192,7 +1196,7 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
             candidate_commit "$task_id" "$task_title" || CANDIDATE_EXIT=$?
             case $CANDIDATE_EXIT in
                 0) CANDIDATE_OPEN=true ;;
-                2) stop_with_candidate "$task_id" "The checkout must be on ${BRANCH_NAME} at commit ${RUN_TIP:0:12}, without changes to tracked files." ;;
+                2) stop_with_candidate "$task_id" "$CANDIDATE_WHY" ;;
             esac
         fi
 
@@ -1202,10 +1206,23 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
             rm -f "${SIGNALS_DIR}/ATTEMPT_FAILED_${task_id}"
             RESULT="FAIL"
         else
+            # The verifier works in its own copy of the commit too
+            VERIFY_DIR="."
+            WORKTREE_ENV=("PATH=${PATH}")
+            if [[ "$ISOLATE_BUILDS" == true ]]; then
+                if ! worktree_discard "${task_id}-verify" || ! worktree_create "${task_id}-verify"; then
+                    reject_candidate "$task_id"
+                    write_checkpoint
+                    signal_stuck "No worktree could be created for the verifier of Task ${task_id}."
+                fi
+                VERIFY_DIR=$(worktree_workdir "${task_id}-verify")
+                worktree_env "${VERIFY_DIR%/}"
+            fi
             # A usage limit, a crash or rambling output is not a verdict. Ask once more.
             for verify_try in 1 2; do
                 set +e
-                "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-verifier -p --permission-mode bypassPermissions \
+                env -C "$VERIFY_DIR" "${WORKTREE_ENV[@]}" \
+                    "${SPECTRA_HOME}/bin/spectra-agent-run.sh" spectra-verifier -p --permission-mode bypassPermissions \
                     --fallback-model sonnet \
                     --append-system-prompt "${VERDICT_SYSTEM_PROMPT}" \
                     "$(verify_prompt "$idx" "$verify_depth")" \
@@ -1221,6 +1238,13 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
                 [[ -z "$RESULT" ]] || break
                 echo "    No clear verdict from the verifier (attempt ${verify_try} of 2, exit ${VERIFY_EXIT})"
             done
+            if [[ "$ISOLATE_BUILDS" == true ]]; then
+                if [[ -d "${VERIFY_DIR%/}/.claude/agent-memory" ]]; then
+                    mkdir -p .claude/agent-memory
+                    cp -a "${VERIFY_DIR%/}/.claude/agent-memory/." .claude/agent-memory/ || true
+                fi
+                worktree_discard "${task_id}-verify" || true
+            fi
         fi
 
         if [[ -z "$RESULT" ]]; then
@@ -1241,6 +1265,10 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
             if ! run_task_checks "$task_id"; then
                 RESULT="FAIL"
                 echo "    Verifier said PASS, but the checks failed (see ${LOGS_DIR}/task-${task_id}-checks.log)"
+            elif ! verify_plan_checksum || [[ "$CHECKED_DIGEST" != "$(task_digest "$task_id")" ]]; then
+                reject_candidate "$task_id"
+                write_checkpoint
+                signal_stuck "plan.md was changed while the checks of Task ${task_id} were running"
             fi
         fi
         VERIFY_ELAPSED=$(( $(date +%s) - VERIFY_START ))
@@ -1282,10 +1310,14 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
 
         if [[ "${RESULT^^}" == "PASS" ]]; then
             # ── PASS (verifier, checks and commit) ──
+            # The record comes first; the checkpoint and the tick follow from it
+            if ! record_verified "$task_id" "$CHECKED_DIGEST"; then
+                reject_candidate "$task_id"
+                write_checkpoint
+                signal_stuck "Task ${task_id} passed, but ${SIGNALS_DIR}/VERIFIED could not be written."
+            fi
             echo "    Task ${task_id} PASSED (iteration ${iteration})"
             TASK_STATUS[$idx]="complete"
-            # The record comes first; the checkpoint and the tick follow from it
-            record_verified "$task_id"
 
             # Update plan.md checkbox
             task_line="${TASK_LINES[$idx]}"
@@ -1512,6 +1544,11 @@ done
 # PHASE 5: COMPLETION
 # ══════════════════════════════════════════════════════════════
 
+# A later task can break an earlier one: all must hold on the final code
+if [[ "$DRY_RUN" == false ]] && [[ " ${TASK_STATUS[*]} " != *" pending "* ]] && [[ " ${TASK_STATUS[*]} " != *" stuck "* ]]; then
+    recheck_completed final || signal_stuck "The results of earlier tasks could not be confirmed on the final code."
+fi
+
 read TOTAL DONE REMAINING STUCK_COUNT <<< "$(count_tasks)"
 
 UNFINISHED=""
@@ -1521,7 +1558,15 @@ done
 
 # What is reviewed and reported must be the commits that were verified
 require_run_tip() { # when
+    if ! verify_plan_checksum; then
+        write_checkpoint
+        signal_stuck "plan.md changed $1. Delete STUCK and use --resume to check the tasks again."
+    fi
     [[ "$ISOLATE_BUILDS" == true ]] || return 0
+    if [[ "$(inputs_fingerprint)" != "$INPUTS_FINGERPRINT" ]]; then
+        write_checkpoint
+        signal_stuck "The installed dependencies or local settings in your folder changed during the run. Delete STUCK and use --resume to check the tasks again."
+    fi
     # RATIONALE: candidate_intact() in lib/loop-worktree.sh reads it
     # shellcheck disable=SC2034
     CANDIDATE_SHA="$RUN_TIP"
@@ -1605,6 +1650,12 @@ if [[ -z "$UNFINISHED" ]] && [[ $TOTAL -gt 0 ]] && { [[ "$DRY_RUN" == true ]] ||
     echo "  Elapsed: $(elapsed)"
     echo "  Branch: ${BRANCH_NAME}"
     echo ""
+    if [[ "$ISOLATE_BUILDS" == true ]] && deps_changed; then
+        echo "  This run installed dependencies that your folder does not have yet:"
+        echo "  run your package manager's install command after you switch to the branch."
+        echo ""
+    fi
+    [[ "$ISOLATE_BUILDS" == false ]] || [[ "$DRY_RUN" == true ]] || inputs_discard
     echo "  Next: Review the branch and merge when ready."
     echo "    git diff main...${BRANCH_NAME}"
     echo "    git merge ${BRANCH_NAME}"
