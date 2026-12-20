@@ -175,6 +175,7 @@ check "a verified task is not reported as accepted" test "$RC-$(calls build)-$(g
 
 echo "  Scenario: a builder's proposal is approved"
 new_project negotiate true
+truncate -s -1 "${P}/.spectra/plan.md"  # no newline at the end
 echo '{"verdict": "APPROVED"}' > "${P}/.spectra/signals/plan-review.md"
 run_loop --plan-only
 NEGOTIATE_SAYS=$'Verdict: APPROVED\n### Constraint to Append\n> Keep it simple'

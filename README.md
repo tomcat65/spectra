@@ -106,7 +106,7 @@ safety warnings, including subscription auth and ambient model API keys. Add
     spectra-quality-gate.sh         #   Language-aware lint/format pre-checks (5 languages)
     spectra-structured.py           #   Typed parser/status/metrics helper (Python)
     spectra-bmad-v7.py              #   Finds and orders BMad V7 tickets for spectra-plan (Python)
-  tests/                            # Test suites (928 tests across 44 suite buckets)
+  tests/                            # Test suites (930 tests across 44 suite buckets)
     run-tests.sh                    #   Test runner (aggregates all suites)
     test-plan-validate.sh           #   Plan schema validation (11 tests)
     test-assess.sh                  #   Assessment + BMAD/plan bridge fixtures (26 tests)
@@ -151,7 +151,7 @@ safety warnings, including subscription auth and ambient model API keys. Add
     test-run-gates.sh               #   Evidence needed before a run counts as done (47 tests)
     test-run-safety.sh              #   Your files, branches and failed work are safe (64 tests)
     test-run-records.sh             #   A result counts only for the code it was about (50 tests)
-    test-run-isolation.sh           #   Runs don't touch your other files (43 tests)
+    test-run-isolation.sh           #   Runs don't touch your other files (45 tests)
     run-harness.sh                  #   Stub agents and projects for the three test-run-* above
   .github/workflows/
     spectra-ci.yml                  #   CI pipeline (Lint, Tests, Wiring jobs)
@@ -892,7 +892,7 @@ SPECTRA includes a GitHub Actions CI pipeline (`.github/workflows/spectra-ci.yml
 | Job | What It Checks |
 |-----|---------------|
 | **Lint** | Canonical `scripts/spectra-ci-lint.sh`: syntax, manifest-backed module anti-drift (14 modules), ShellCheck errors/ratchet, suppression rationales, actionlint |
-| **Tests** | Full test suite via `tests/run-tests.sh` (928 tests across 44 suite buckets) |
+| **Tests** | Full test suite via `tests/run-tests.sh` (930 tests across 44 suite buckets) |
 | **Wiring** | Anti-bypass guard (`SPECTRA_SKIP_WIRING` blocked in CI), wiring verification against pass/fail fixtures |
 
 The **ShellCheck ratchet** enforces a per-file, per-rule warning baseline (`shellcheck-baseline.json`). New warnings must be fixed before merge — the baseline can only decrease, never increase. Run `bin/spectra-shellcheck-ratchet.sh --update-baseline` locally to regenerate after fixing warnings.

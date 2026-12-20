@@ -161,6 +161,18 @@ g config core.hooksPath .husky/_
 run_loop --skip-planning
 check "  or pass, and are not committed" test "$RC-$(test -s "${CALLS}.hook" && echo ran)-$(g log -1 --format= --name-only)" = 0-ran-file.txt
 
+for where in link parent; do
+    new_project "hooks$where" true
+    shared="${tmp_root}/shared-${where}"; mkdir "$shared"
+    printf '#!/bin/sh\nexit 1\n' > "${shared}/pre-commit"; chmod +x "${shared}/pre-commit"
+    case $where in
+        link)   ln -s "$shared" "${P}/.githooks"; echo /.githooks >> "${P}/.git/info/exclude"; g config core.hooksPath .githooks ;;
+        parent) g config core.hooksPath "../shared-${where}" ;;
+    esac
+    run_loop --skip-planning
+    check "  also from outside the repository (${where})" test "$RC-$(commits)" = 1-1
+done
+
 echo "  Scenario: an empty ignored folder where a file goes"
 new_project emptyfolder true
 ignore file.txt

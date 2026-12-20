@@ -202,9 +202,10 @@ restore_checkpoint() {
 }
 
 compute_plan_structure_checksum() {
-    # Everything counts except the mark in a task's checkbox, which the loop updates
+    # Everything counts except the mark in a task's checkbox, which the loop updates,
+    # and a missing newline at the end, which it adds
     sed -E 's/^- \[[ xX!]\] ([0-9]{3}:)/- [ ] \1/' "${SPECTRA_DIR}/plan.md" 2>/dev/null \
-        | sha256sum | cut -d' ' -f1
+        | awk 1 | sha256sum | cut -d' ' -f1
 }
 
 # What a plan review covers: the plan and the documents it was judged against.
@@ -292,6 +293,7 @@ append_constraint() { # text
     local last="${TASK_IDS[-1]}" before after state file
     before=$(task_digest "$last")
     state=$(plan_review_state)
+    [[ -z "$(tail -c 1 "${SPECTRA_DIR}/plan.md")" ]] || echo >> "${SPECTRA_DIR}/plan.md"
     echo "$1" >> "${SPECTRA_DIR}/plan.md"
     after=$(task_digest "$last")
     for file in "${SIGNALS_DIR}/VERIFIED" "${SIGNALS_DIR}/ACCEPTED"; do

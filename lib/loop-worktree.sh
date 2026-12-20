@@ -235,7 +235,17 @@ _provide_hooks() { # worktree
         [[ ! -e "$1/${path}" ]] && [[ -f "${top}/${path}" ]] || continue
         mkdir -p "$(dirname "$1/${path}")" && cp -pL "${top}/${path}" "$1/${path}" || return 1
         echo "$path" >> "$1.excludes"
-    done < <(cd "$top" && git ls-files -z --others -- ":(literal)${hooks}")
+    done < <(cd "$top" && git ls-files -z --others -- ":(literal)${hooks}" 2>/dev/null)
+}
+
+# The hooks folder, when a relative core.hooksPath leads out of the repository
+# and so does not exist beside a worktree. Prints nothing otherwise.
+_outside_hooks() { # worktree
+    local top hooks
+    hooks=$(git config --type=path core.hooksPath) || return 0
+    top=$(git rev-parse --show-toplevel)
+    [[ -n "$hooks" && "$hooks" != /* && -d "${top}/${hooks}" && ! -d "$1/${hooks}" ]] || return 0
+    (cd "${top}/${hooks}" && pwd -P)
 }
 
 # Put private copies of the local inputs into a worktree.
@@ -605,7 +615,9 @@ _commit_apart() {
             sed 's|^|/|' "${wt}.excludes"
         } > "$ignore"
         worktree_env "$(_project_in "$wt")"
-        if ! env "${WORKTREE_ENV[@]}" git -C "$wt" -c core.excludesFile="$ignore" commit -q -m "$title" > "$log" 2>&1; then
+        local -a hooks=()
+        mapfile -t hooks < <(_outside_hooks "$wt" | sed 's|^|core.hooksPath=|')
+        if ! env "${WORKTREE_ENV[@]}" git -C "$wt" ${hooks[@]+-c "${hooks[@]}"} -c core.excludesFile="$ignore" commit -q -m "$title" > "$log" 2>&1; then
             echo "git refused the commit (pre-commit hook or git configuration)." >> "$log"
         else
             sha=$(git rev-parse "refs/heads/${branch}")
