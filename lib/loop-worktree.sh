@@ -29,7 +29,8 @@
 #
 # Exports:
 #   worktree_usable(), worktree_create(), worktree_workdir(), worktree_harvest(),
-#   worktree_env(), worktree_discard(), inputs_prepare(), inputs_fingerprint(),
+#   worktree_env(), worktree_discard(), worktree_collect_memory(),
+#   inputs_prepare(), inputs_fingerprint(),
 #   inputs_current(), inputs_discard(), deps_changed(),
 #   candidate_commit(), candidate_intact(), candidate_accept(),
 #   candidate_reject(), candidate_recover(), attempt_failed(),
@@ -103,9 +104,10 @@ _deps_state() { # folder, "T" to go by modification time or "C" by change time
         -o \( -type f -o -type l \) -printf "%P %s %$2@ %l\\n" | LC_ALL=C sort | sha256sum | cut -d' ' -f1
 }
 
-# One value for all local inputs in the checkout
+# One value for all local inputs in the checkout, and for the probe settings in
+# verify.yaml, which the checks also obey
 inputs_fingerprint() {
-    local top path
+    local top path config="${SPECTRA_DIR:-.spectra}/verify.yaml"
     top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "-"; return 0; }
     {
         while IFS= read -r -d '' path; do
@@ -115,12 +117,34 @@ inputs_fingerprint() {
             printf '%s\n' "$path"
             sha256sum < "${top}/${path}"
         done < <(_local_inputs "$top" files)
+        [[ ! -f "$config" ]] || sha256sum < "$config"
     } | sha256sum | cut -d' ' -f1
 }
 
-# What the results of this run depend on
-inputs_current() {
-    echo "${INPUTS_FINGERPRINT:-$(inputs_fingerprint)}"
+# What results depend on now: the checkout's local inputs and, once a task has
+# installed something, the run's own dependencies. With a task ID, as they will
+# be when that task is accepted.
+inputs_current() { # optional task id
+    local root path from own
+    if [[ -z "$INPUTS_FINGERPRINT" ]]; then
+        inputs_fingerprint
+        return
+    fi
+    root=$(_worktree_root)
+    own="${root}/deps-${1:-none}"
+    if [[ ! -e "${root}/deps.changed" ]] && [[ ! -d "$own" ]]; then
+        echo "$INPUTS_FINGERPRINT"
+        return
+    fi
+    {
+        echo "$INPUTS_FINGERPRINT"
+        for from in "$own" "${root}/deps"; do
+            while IFS= read -r -d '' path; do
+                [[ "$from" == "$own" ]] || [[ ! -d "${own}/${path}" ]] || continue
+                echo "$(_deps_state "${from}/${path}" T) ${path}"
+            done < <(_deps_in "$from")
+        done
+    } | LC_ALL=C sort | sha256sum | cut -d' ' -f1
 }
 
 # Rewrite absolute paths inside a copied dependency folder: links, and the
@@ -144,6 +168,19 @@ _copy_folder() { # from, to
     cp -a --reflink=auto "$1/." "$2/" 2>/dev/null || cp -a "$1/." "$2/"
 }
 
+# Copy a folder with links replaced by what they point to, so that writing to
+# the copy can't change a file elsewhere.
+_copy_unlinked() { # from, to
+    local link rel
+    [[ ! -L "$2" ]] || rm "$2" || return 1
+    mkdir -p "$2" && cp -a "$1/." "$2/" || return 1
+    while IFS= read -r -d '' link; do
+        rel="${link#"$2"/}"
+        rm "$link" || return 1
+        [[ ! -e "$1/${rel}" ]] || cp -RpL "$1/${rel}" "$link" || return 1
+    done < <(find "$2" -type l -print0)
+}
+
 _deps_in() { # folder under which dependency folders are kept
     [[ -d "$1" ]] || return 0
     find "$1" -regextype posix-extended -type d -regex '.*/(node_modules|\.venv|venv|vendor)' -prune -printf '%P\0'
@@ -158,6 +195,8 @@ inputs_prepare() {
     top=$(git rev-parse --show-toplevel)
     mkdir -p "$root" && chmod 700 "$root" || return 1  # settings can hold secrets
     INPUTS_FINGERPRINT=$(inputs_fingerprint) || return 1
+    # Left by attempts that were never accepted
+    rm -rf "${root}"/deps-[0-9]* || return 1
     key="${INPUTS_FINGERPRINT} ${BRANCH_NAME}"
     [[ "$(cat "${root}/deps.key" 2>/dev/null || true)" != "$key" ]] || return 0
     rm -rf "${root}/deps" "${root}/deps.key" "${root}/deps.changed" || return 1
@@ -183,6 +222,20 @@ _commit_hooks() {
         [[ ! -x "${dir}/${hook}" ]] || return 0
     done
     return 1
+}
+
+# A relative core.hooksPath can name files that git ignores (husky's .husky/_).
+# git silently runs no hooks when they are missing, so copy them too.
+_provide_hooks() { # worktree
+    local top hooks path
+    hooks=$(git config --type=path core.hooksPath) || return 0
+    [[ -n "$hooks" && "$hooks" != /* ]] || return 0
+    top=$(git rev-parse --show-toplevel)
+    while IFS= read -r -d '' path; do
+        [[ ! -e "$1/${path}" ]] && [[ -f "${top}/${path}" ]] || continue
+        mkdir -p "$(dirname "$1/${path}")" && cp -pL "${top}/${path}" "$1/${path}" || return 1
+        echo "$path" >> "$1.excludes"
+    done < <(cd "$top" && git ls-files -z --others -- ":(literal)${hooks}")
 }
 
 # Put private copies of the local inputs into a worktree.
@@ -215,6 +268,11 @@ _keep_changed_deps() { # task id, worktree
         mkdir -p "$(dirname "${kept}/${path}")" && mv "$2/${path}" "${kept}/${path}" \
             && _relocate "${kept}/${path}" "$2" "$top" || return 1
     done < <(_local_inputs "$2" deps)
+    # A folder the builder deleted is kept as an empty one
+    [[ -f "$2.deps" ]] || return 0
+    while read -r _ path; do
+        [[ -e "$2/${path}" ]] || [[ -e "${kept}/${path}" ]] || mkdir -p "${kept}/${path}" || return 1
+    done < "$2.deps"
 }
 
 # The task passed: its dependencies are now the run's.
@@ -247,23 +305,58 @@ deps_changed() {
     [[ -e "$(_worktree_root)/deps.changed" ]]
 }
 
-# The environment for a command that runs in a worktree: its own virtualenv,
-# not the checkout's. Sets WORKTREE_ENV.
-worktree_env() { # folder
-    local path="$PATH" venv
-    for venv in .venv venv; do
-        path=":${path}:"
-        path="${path//":${PWD}/${venv}/bin:"/:}"
-        path="${path#:}"
-        path="${path%:}"
-    done
-    WORKTREE_ENV=("PATH=${path}")
-    for venv in .venv venv; do
-        if [[ -d "$1/${venv}/bin" ]]; then
-            WORKTREE_ENV=("PATH=$1/${venv}/bin:${path}" "VIRTUAL_ENV=$1/${venv}")
-            break
+# A colon-separated list of folders, with those in one folder moved to another
+_moved_paths() { # list, from, to
+    local entry real out=""
+    local -a entries=()
+    IFS=: read -r -d '' -a entries <<< "$1:" || true
+    for entry in "${entries[@]}"; do
+        [[ "$entry" != $'\n' ]] || continue
+        if [[ "$entry" == /* ]]; then
+            real=$(realpath -m -- "$entry")
+            case "$entry/" in "$2"/*) real="$entry" ;; esac
+            case "$real/" in "$2"/*) entry="$3${real#"$2"}" ;; esac
         fi
+        out+=":${entry}"
     done
+    echo "${out#:}"
+}
+
+# The environment for a command that runs in a worktree. Search paths into the
+# checkout lead to the worktree instead, and so does the virtualenv: the active
+# one, or else the nearest at or above the project folder. Sets WORKTREE_ENV, the
+# arguments for env.
+worktree_env() { # project folder in the worktree
+    local top prefix wt dir venv="" name path
+    top=$(git rev-parse --show-toplevel)
+    prefix=$(git rev-parse --show-prefix)
+    prefix="${prefix%/}"
+    wt="${1%"${prefix:+/${prefix}}"}"
+    path=$(_moved_paths "$PATH" "$top" "$wt")
+    WORKTREE_ENV=()
+    for name in PYTHONPATH NODE_PATH; do
+        [[ -z "${!name:-}" ]] || WORKTREE_ENV+=("${name}=$(_moved_paths "${!name}" "$top" "$wt")")
+    done
+    if [[ -n "${VIRTUAL_ENV:-}" ]]; then
+        dir=$(_moved_paths "$VIRTUAL_ENV" "$top" "$wt")
+        if [[ "$dir" != "$VIRTUAL_ENV" ]]; then
+            WORKTREE_ENV=(-u VIRTUAL_ENV ${WORKTREE_ENV[@]+"${WORKTREE_ENV[@]}"})
+            [[ ! -d "${dir}/bin" ]] || venv="$dir"
+        fi
+    fi
+    dir="$1"
+    while [[ -z "$venv" ]]; do
+        for name in .venv venv; do
+            [[ -n "$venv" ]] || [[ ! -d "${dir}/${name}/bin" ]] || venv="${dir}/${name}"
+        done
+        [[ "$dir" != "$wt" && "$dir" == */* ]] || break
+        dir="${dir%/*}"
+    done
+    if [[ -n "$venv" ]]; then
+        path="${venv}/bin:${path}"
+        WORKTREE_ENV+=("VIRTUAL_ENV=${venv}")
+    fi
+    WORKTREE_ENV+=("PATH=${path}")
 }
 
 # _worktree_diff — write everything a builder changed, committed or not.
@@ -340,21 +433,21 @@ worktree_create() {
             [[ ! -f "${SPECTRA_DIR}/${file}" ]] || cp -p "${SPECTRA_DIR}/${file}" "${work}/.spectra/" || return 1
         done
     else
-        mkdir -p "${work}/.spectra" "${work}/.claude" || return 1
-        cp -a "${SPECTRA_DIR}/." "${work}/.spectra/" || return 1
-        if [[ -f CLAUDE.md ]] && [[ ! -e "${work}/CLAUDE.md" ]]; then
-            cp -a CLAUDE.md "${work}/CLAUDE.md" || return 1
+        mkdir -p "${work}/.claude" || return 1
+        _copy_unlinked "$SPECTRA_DIR" "${work}/.spectra" || return 1
+        if [[ -f CLAUDE.md ]] && [[ ! -e "${work}/CLAUDE.md" ]] && [[ ! -L "${work}/CLAUDE.md" ]]; then
+            cp -pL CLAUDE.md "${work}/CLAUDE.md" || return 1
             echo "$(git rev-parse --show-prefix)CLAUDE.md" >> "${wt}.excludes"
         fi
         if [[ -d .claude/agent-memory ]]; then
-            mkdir -p "${work}/.claude/agent-memory"
-            cp -a .claude/agent-memory/. "${work}/.claude/agent-memory/" || return 1
+            _copy_unlinked .claude/agent-memory "${work}/.claude/agent-memory" || return 1
         fi
     fi
     # Copying dependencies takes time, and a commit without hooks needs none
     if [[ "$task_id" != *-commit ]] || _commit_hooks; then
         _provide_inputs "${task_id%%-*}" "$wt" || return 1
     fi
+    [[ "$reuse" == checks ]] || _provide_hooks "$wt" || return 1
 
     if [[ "$reuse" == reuse ]]; then
         # An attempt whose run was stopped before it was verified
@@ -375,6 +468,24 @@ worktree_create() {
     touch "${wt}.started"
 }
 
+# Bring back what an agent wrote to its memory. A memory file or folder that is
+# a link leads out of the project, so it is left as it is.
+worktree_collect_memory() { # worktree name
+    local wt work file rel home
+    wt=$(_worktree_path "$1")
+    work=$(worktree_workdir "$1")
+    work="${work%/}"
+    home="$(pwd -P)/.claude/agent-memory"
+    while IFS= read -r -d '' file; do
+        rel="${file#"${work}/.claude/agent-memory/"}"
+        if [[ "$(realpath -m -- "${home}/${rel}")" != "${home}/${rel}" ]]; then
+            echo "  Not updated, because it is a link: .claude/agent-memory/${rel}"
+            continue
+        fi
+        mkdir -p "$(dirname "${home}/${rel}")" && cp -p "$file" "${home}/${rel}" || return 1
+    done < <(find "${work}/.claude/agent-memory" -type f -newer "${wt}.started" -print0 2>/dev/null)
+}
+
 # Bring back the task's own reports, its two signals and agent memory. Anything
 # else in .spectra (plan, reviews, checkpoints, accepted tasks) is not a
 # builder's to write.
@@ -386,11 +497,12 @@ _worktree_collect_state() {
             .spectra/signals/STUCK|.spectra/signals/NEGOTIATE)
                 # Two builders may raise the same signal; keep both messages.
                 cat "$file" >> "${SIGNALS_DIR}/$(basename "$rel")" ;;
-            .spectra/logs/task-"${task_id}"-*.md|.claude/agent-memory/*)
+            .spectra/logs/task-"${task_id}"-*.md)
                 mkdir -p "$(dirname "$rel")"
                 cp -a "$file" "$rel" ;;
         esac
-    done < <(find "${work}/.spectra" "${work}/.claude/agent-memory" -type f -newer "${wt}.started" -print0 2>/dev/null)
+    done < <(find "${work}/.spectra" -type f -newer "${wt}.started" -print0 2>/dev/null)
+    worktree_collect_memory "$task_id" || true
 }
 
 # The attempt failed: keep its patch for the retry, and older ones beside it.

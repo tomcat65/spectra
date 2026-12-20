@@ -165,14 +165,6 @@ restore_checkpoint() {
         done < <(echo "$failure_block" | grep -oP '"[0-9]{3}"\s*:\s*"[^"]+"' || true)
     fi
 
-    # The user's own acceptances survive a resume
-    for ((i=0; i<${#TASK_IDS[@]}; i++)); do
-        if task_accepted "${TASK_IDS[$i]}"; then
-            TASK_STATUS[$i]="complete"
-            structured_plan_set_status "${TASK_IDS[$i]}" "complete"
-        fi
-    done
-
     # Update TASK_STATUS from checkpoint completed list
     for task_id in $completed_str; do
         for ((i=0; i<${#TASK_IDS[@]}; i++)); do
@@ -228,7 +220,7 @@ compute_review_checksum() {
 
 # ── What was verified ──
 # signals/VERIFIED has one line per task: ID, digest of its definition, commit,
-# fingerprint of the local inputs. A task counts as done only while all hold.
+# fingerprint of the inputs outside git. A task counts as done only while all hold.
 
 # A task is everything up to the next task header, as in spectra-verify.sh.
 task_digest() { # task id, plan file
@@ -252,7 +244,7 @@ forget_verified() {
 
 record_verified() { # task id, digest of the definition that was checked
     local file="${SIGNALS_DIR}/VERIFIED" inputs
-    inputs=$(inputs_current) || return 1
+    inputs=$(inputs_current "$1") || return 1
     {
         awk -v id="$1" '$1 != id' "$file" 2>/dev/null || true
         echo "$1 $2 $(_current_commit) ${inputs}"
@@ -280,6 +272,34 @@ task_accepted() {
     mv "${file}.new" "$file"
 }
 
+# apply_acceptances — the tasks the user accepted are done. ACCEPTED_NOW holds
+#   their IDs for the rest of the run, so later edits to the file wait for the next.
+apply_acceptances() {
+    local i
+    ACCEPTED_NOW=""
+    for ((i=0; i<${#TASK_IDS[@]}; i++)); do
+        task_accepted "${TASK_IDS[$i]}" || continue
+        ACCEPTED_NOW+=" ${TASK_IDS[$i]} "
+        TASK_STATUS[$i]="complete"
+        structured_plan_set_status "${TASK_IDS[$i]}" "complete"
+    done
+}
+
+# append_constraint — add approved text to the end of the plan. It becomes part
+#   of the last task. What is on record about that task and about the plan's
+#   review still stands, because the reviewer approved this very change.
+append_constraint() { # text
+    local last="${TASK_IDS[-1]}" before after state file
+    before=$(task_digest "$last")
+    state=$(plan_review_state)
+    echo "$1" >> "${SPECTRA_DIR}/plan.md"
+    after=$(task_digest "$last")
+    for file in "${SIGNALS_DIR}/VERIFIED" "${SIGNALS_DIR}/ACCEPTED"; do
+        [[ ! -f "$file" ]] || sed -i "/^${last} /s/ ${before}\\b/ ${after}/" "$file"
+    done
+    [[ "$state" != approved ]] || record_plan_review "$(compute_review_checksum)"
+}
+
 # recheck_completed — keep only the completed tasks that still hold.
 #   A task whose definition changed, whose commit is not on this branch, or
 #   whose checks fail on the code and local inputs as they are now goes back to
@@ -305,7 +325,7 @@ recheck_completed() {
             structured_plan_set_status "$id" "complete"
         fi
         [[ "${TASK_STATUS[$i]}" == complete ]] || continue
-        ! task_accepted "$id" || continue
+        [[ "${ACCEPTED_NOW:-}" != *" ${id} "* ]] || continue
         if [[ -z "$commit" ]]; then
             unknown="${unknown:+${unknown}, }${id}"
             continue

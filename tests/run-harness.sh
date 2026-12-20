@@ -75,6 +75,7 @@ case "$args" in
         esac
         echo "$VERIFIER_SAYS" ;;
     *spectra-reviewer*"Perform a final PR review"*) echo final >> "$CALLS"; echo "$FINAL_SAYS" ;;
+    *spectra-reviewer*NEGOTIATE*) echo "$NEGOTIATE_SAYS" ;;
     *spectra-reviewer*) echo plan-review >> "$CALLS"; echo "$PLAN_REVIEW_SAYS" ;;
     *spectra-planner*) echo plan >> "$CALLS"; exit 1 ;;
     *) echo 'test_failure' ;;
@@ -123,6 +124,7 @@ PLAN
     : > "$CALLS"
     export VERIFIER_SAYS='{"result": "PASS"}' 
     export BUILDER=good DURING=""
+    export NEGOTIATE_SAYS=""
     export FINAL_SAYS='{"verdict": "APPROVED"}' PLAN_REVIEW_SAYS='{"verdict": "APPROVED"}'
 }
 run_loop() {

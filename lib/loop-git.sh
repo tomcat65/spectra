@@ -62,6 +62,8 @@ in_the_way() {
         if [[ -d "${top}/${path}" ]] && [[ ! -L "${top}/${path}" ]]; then
             # A folder in git until now? Then only what git doesn't know is in the way
             git -C "$top" ls-files --others -- ":(top,literal)${path}" | head -1
+            # nor should an empty folder disappear
+            [[ -n "$(find "${top}/${path}" ! -type d -print -quit)" ]] || echo "$path"
         elif [[ -e "${top}/${path}" ]] || [[ -L "${top}/${path}" ]]; then
             echo "$path"
         fi

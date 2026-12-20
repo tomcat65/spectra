@@ -160,6 +160,39 @@ check "until the user confirms it" test "$RC-$(calls build)" = 0-0
 sed -i 's/^  - works offline too/  - works/' "${P}/.spectra/plan.md"
 run_loop --skip-planning --fresh
 check "--fresh does not bring an old acceptance back" test "$RC-$(calls build)" != 0-0
+for mode in --skip-planning --resume; do
+    new_project "unticked$mode" false
+    echo "001: looked at it" > "${P}/.spectra/accepted-tasks"
+    run_loop "$mode"
+    check "an accepted task needs no tick with ${mode}" test "$RC-$(calls build)-$(done_tasks)" = 0-0-1
+    check "  and the report names it" grep -q '^- 001: looked at it' "${P}/.spectra/logs/final-report.md"
+done
+new_project stale true
+echo "001: looked at it" > "${P}/.spectra/accepted-tasks"
+echo "001 $(echo "001: looked at it" | sha256sum | cut -d' ' -f1) old" > "${P}/.spectra/signals/ACCEPTED"
+run_loop --skip-planning
+check "a verified task is not reported as accepted" test "$RC-$(calls build)-$(grep -c 'Accepted by hand' "${P}/.spectra/logs/final-report.md")" = 0-1-0
+
+echo "  Scenario: a builder's proposal is approved"
+new_project negotiate true
+echo '{"verdict": "APPROVED"}' > "${P}/.spectra/signals/plan-review.md"
+run_loop --plan-only
+NEGOTIATE_SAYS=$'Verdict: APPROVED\n### Constraint to Append\n> Keep it simple'
+BUILDER=script BUILDER_DOES='echo simpler > .spectra/signals/NEGOTIATE; echo good > file.txt; echo built' run_loop
+check "the constraint is added and the run finishes" test "$RC-$(grep -c '^> Keep it simple' "${P}/.spectra/plan.md")" = 0-1
+: > "$CALLS"
+run_loop
+check "  and neither the review nor the task has to be repeated" test "$RC-$(calls plan-review)-$(calls build)" = 0-0-0
+
+echo "  Scenario: the probe settings change"
+new_project probe true
+echo 'runtime: {}' > "${P}/.spectra/verify.yaml"
+run_loop --skip-planning
+run_loop --resume
+check "unchanged, nothing is checked again" test "$RC-$(grep -c 'Running its checks again' "${P}.out")" = 0-0
+echo '# changed' >> "${P}/.spectra/verify.yaml"
+run_loop --resume
+check "changed, the task is" test "$RC-$(grep -c 'Running its checks again' "${P}.out")" = 0-1
 
 echo "  Scenario: what belongs to a task"
 new_project heading 'grep -q good file.txt'

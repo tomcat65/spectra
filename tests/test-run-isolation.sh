@@ -116,6 +116,57 @@ echo different > "${P}/node_modules/dep"
 run_loop --resume
 check "changed ones do" test "$(grep -c 'Running its checks again' "${P}.out")-$(calls build)" != 0-0
 check "  and a task that fails them is open again" stopped
+deps discarded 'grep -qx new node_modules/lib'
+BUILDER=script BUILDER_DOES='echo new > node_modules/lib; echo good > file.txt; echo built' run_loop --skip-planning
+: > "$CALLS"
+BUILDER=script BUILDER_DOES='exit 7' run_loop --resume
+check "what a finished run installed no longer counts" test "$RC-$(grep -c 'Running its checks again' "${P}.out")" = 1-1
+deps conflict 'grep -qx theirs node_modules/dep && grep -qx good file.txt'
+add_task 002 second.txt 'grep -qx new node_modules/dep'
+BUILDER=script BUILDER_DOES='case "$args" in *"Task 002"*) echo new > node_modules/dep; echo "No change needed: installed" > .spectra/logs/task-002-build.md ;; *) echo good > file.txt ;; esac; echo built' \
+    run_loop --skip-planning
+check "a later install that breaks an earlier task is noticed, without a commit" stopped
+check "  and the earlier task is open again" grep -q '^- \[ \] 001' "${P}/.spectra/plan.md"
+deps deleted 'test ! -e node_modules/dep'
+BUILDER=script BUILDER_DOES='rm -rf node_modules; echo good > file.txt; echo built' run_loop --skip-planning
+check "a deleted dependency folder is gone for the checks" test "$RC" -eq 0
+check "  but not for the user" theirs
+
+echo "  Scenario: links to files outside the project"
+new_project links true
+printf '.claude/\n' >> "${P}/.git/info/exclude"
+outside="${tmp_root}/outside"; mkdir -p "$outside" "${P}/.claude/agent-memory"
+for name in claude note prd; do echo safe > "${outside}/${name}"; done
+ln -s "${outside}/claude" "${P}/CLAUDE.md"
+ln -s "${outside}/note" "${P}/.claude/agent-memory/note.md"
+ln -s "${outside}/prd" "${P}/.spectra/prd.md"
+BUILDER=script BUILDER_DOES='cat CLAUDE.md .spectra/prd.md >> "$CALLS.seen"; echo w | tee CLAUDE.md .spectra/prd.md .claude/agent-memory/note.md > .claude/agent-memory/new.md; echo good > file.txt; echo built' \
+    DURING=script VERIFIER_DOES='echo w | tee CLAUDE.md .claude/agent-memory/note.md > .claude/agent-memory/verifier.md' run_loop --skip-planning
+check "a builder can read them" test "$RC-$(sort -u "${CALLS}.seen")" = 0-safe
+check "  but neither agent changes them" test "$(cat "$outside"/* | sort -u)" = safe
+check "  and new memory files come back" test "$(cat "${P}/.claude/agent-memory/new.md" "${P}/.claude/agent-memory/verifier.md" | sort -u)" = w
+
+echo "  Scenario: hooks in a folder that git ignores"
+new_project husky true
+mkdir -p "${P}/.husky/_"; echo '*' > "${P}/.husky/_/.gitignore"
+printf '#!/bin/sh\nexec sh "$(dirname "$0")/../pre-commit"\n' > "${P}/.husky/_/pre-commit"; chmod +x "${P}/.husky/_/pre-commit"
+echo 'exit 1' > "${P}/.husky/pre-commit"; g add -A; g commit -qm husky
+g config core.hooksPath .husky/_
+run_loop --skip-planning
+check "they can refuse the commit" test "$RC-$(commits)" = 1-2
+new_project huskyok true
+mkdir -p "${P}/.husky/_"; echo '*' > "${P}/.husky/_/.gitignore"
+printf '#!/bin/sh\necho ran >> "$CALLS.hook"; git add -A\n' > "${P}/.husky/_/pre-commit"; chmod +x "${P}/.husky/_/pre-commit"
+g config core.hooksPath .husky/_
+run_loop --skip-planning
+check "  or pass, and are not committed" test "$RC-$(test -s "${CALLS}.hook" && echo ran)-$(g log -1 --format= --name-only)" = 0-ran-file.txt
+
+echo "  Scenario: an empty ignored folder where a file goes"
+new_project emptyfolder true
+ignore file.txt
+mkdir "${P}/file.txt"
+BUILDER=script BUILDER_DOES='echo good > file.txt; git add -f file.txt; echo built' run_loop --skip-planning
+check "it stays" test -d "${P}/file.txt"
 
 echo "  Scenario: a virtualenv"
 new_project python '.venv/bin/tool && test "$VIRTUAL_ENV" = "$PWD/.venv"'
@@ -126,5 +177,17 @@ echo bad > "${P}/.venv/lib/value"
 BUILDER=script BUILDER_DOES='echo good > .venv/lib/value; command -v tool >> "$CALLS.tool"; echo good > file.txt; echo built' run_loop --skip-planning
 check "its scripts use the copy, not the user's" test "$RC-$(cat "${P}/.venv/lib/value")" = 0-bad
 check "  and it comes first on the builder's PATH" grep -q '/task-001/.venv/bin/tool$' "${CALLS}.tool"
+
+new_project subfolder 'test "$VIRTUAL_ENV" = "$(git rev-parse --show-toplevel)/.venv" && test "$(command -v tool)" = "$VIRTUAL_ENV/bin/tool" && case "$PYTHONPATH" in "$P"/*) false ;; esac'
+ignore .venv/ app.out
+mkdir -p "${P}/app" "${P}/.venv/bin"; mv "${P}/.spectra" "${P}/app/"
+printf '#!/bin/sh\n' > "${P}/.venv/bin/tool"; chmod +x "${P}/.venv/bin/tool"
+echo keep > "${P}/app/main.txt"; g add -A; g commit -qm app
+root=$P
+P="${P}/app"
+BUILDER=script BUILDER_DOES='command -v tool >> "$CALLS.tool"; echo good > file.txt; echo built' \
+    VIRTUAL_ENV="${root}/.venv" PYTHONPATH="${root}/src" PATH="${root}/.venv/bin:${PATH}" run_loop --skip-planning
+check "an active one above the project folder is not the user's either" test "$RC-$(grep -c "^${root}/" "${CALLS}.tool")" = 0-0
+P=$root
 
 finish run-isolation

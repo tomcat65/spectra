@@ -961,9 +961,10 @@ fi
 # Every task counted as done was verified by the loop and still holds, or was
 # accepted by the user in .spectra/accepted-tasks.
 if [[ "$DRY_RUN" == false ]]; then
+    apply_acceptances
     if [[ "${FRESH_BRANCH:-false}" == true ]]; then
         for ((i=0; i<${#TASK_IDS[@]}; i++)); do
-            ! task_accepted "${TASK_IDS[$i]}" || continue
+            [[ "$ACCEPTED_NOW" != *" ${TASK_IDS[$i]} "* ]] || continue
             TASK_STATUS[$i]="pending"
             structured_plan_set_status "${TASK_IDS[$i]}" "pending"
         done
@@ -1239,10 +1240,7 @@ while [[ $LOOP_COUNT -lt $MAX_TASKS ]]; do
                 echo "    No clear verdict from the verifier (attempt ${verify_try} of 2, exit ${VERIFY_EXIT})"
             done
             if [[ "$ISOLATE_BUILDS" == true ]]; then
-                if [[ -d "${VERIFY_DIR%/}/.claude/agent-memory" ]]; then
-                    mkdir -p .claude/agent-memory
-                    cp -a "${VERIFY_DIR%/}/.claude/agent-memory/." .claude/agent-memory/ || true
-                fi
+                worktree_collect_memory "${task_id}-verify" || true
                 worktree_discard "${task_id}-verify" || true
             fi
         fi
@@ -1509,10 +1507,7 @@ FAILEOF
                     constraint=""
                     constraint=$(sed -n '/### Constraint to Append/,/^$/p' "${SIGNALS_DIR}/NEGOTIATE_REVIEW" 2>/dev/null | grep '^>' | head -3 || echo "")
                     if [[ -n "$constraint" ]]; then
-                        reviewed_plan=$(plan_review_state)
-                        echo "$constraint" >> "${SPECTRA_DIR}/plan.md"
-                        # The reviewer approved this addition, so the plan's approval still stands
-                        [[ "$reviewed_plan" != "approved" ]] || record_plan_review
+                        append_constraint "$constraint"
                         # RATIONALE: PLAN_CHECKSUM is used by verify_plan_checksum() in sourced lib/loop-checkpoint.sh
                         # shellcheck disable=SC2034
                         PLAN_CHECKSUM=$(compute_plan_structure_checksum)
@@ -1565,7 +1560,7 @@ require_run_tip() { # when
     [[ "$ISOLATE_BUILDS" == true ]] || return 0
     if [[ "$(inputs_fingerprint)" != "$INPUTS_FINGERPRINT" ]]; then
         write_checkpoint
-        signal_stuck "The installed dependencies or local settings in your folder changed during the run. Delete STUCK and use --resume to check the tasks again."
+        signal_stuck "The installed dependencies, local settings or .spectra/verify.yaml in your folder changed during the run. Delete STUCK and use --resume to check the tasks again."
     fi
     # RATIONALE: candidate_intact() in lib/loop-worktree.sh reads it
     # shellcheck disable=SC2034
